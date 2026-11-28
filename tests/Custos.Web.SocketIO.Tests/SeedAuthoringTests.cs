@@ -105,6 +105,24 @@ public sealed class SeedAuthoringTests : IDisposable
     }
 
     [Fact]
+    public async Task ExistingSeedChangesAreNotGeneratedAgain()
+    {
+        // 1回目に作った変異を保存すると、別のシードで作り直しても同じ変異は出ない
+        var first = await MutationSeedAuthor.GenerateAsync(_workspace, _workspace.AppRepo, 3, 5, ["src/"], CancellationToken.None);
+        SeedAuthoring.Save(_workspace, first);
+        var existing = MutationSeedAuthor.ExistingChanges(_workspace);
+        Assert.NotEmpty(existing);
+
+        var all = await MutationSeedAuthor.GenerateAsync(_workspace, _workspace.AppRepo, 100, 9, ["src/"], CancellationToken.None);
+        foreach (var draft in all)
+        {
+            var added = draft.Patch.Split('\n').Where(l => l.StartsWith('+') && !l.StartsWith("+++", StringComparison.Ordinal)).Select(l => l[1..].Trim());
+            var file = draft.Patch.Split('\n').First(l => l.StartsWith("+++ b/", StringComparison.Ordinal))[6..].Trim();
+            Assert.DoesNotContain(added, a => existing.Contains(file + "\n" + a));
+        }
+    }
+
+    [Fact]
     public void ConfirmIsBuiltFromTheDeterminismScenarioWhenPresent()
     {
         // 決定性の測定のシナリオ（準備の順序が決まり、返答の間を空ける）を写し、方針・シード・手数を変える

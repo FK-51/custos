@@ -4,7 +4,7 @@ using Custos.Core.Maturity;
 
 namespace Custos.Core.Tests;
 
-/// <summary>成熟度のレベル（設計書 第17.5節）。レベル3は、バグ注入（D-3）、カナリアの累積の検出率、校正の根拠で決まる。</summary>
+/// <summary>成熟度のレベル（設計書 第17.5節）。レベル3は、バグ注入（D-3）、カナリアの直近の検出率、校正の根拠で決まる。</summary>
 public class MaturityCalculatorTests
 {
     private static readonly DateTimeOffset At = new(2026, 11, 27, 0, 0, 0, TimeSpan.Zero);
@@ -59,7 +59,7 @@ public class MaturityCalculatorTests
         // 校正用バグを全部見つけても、カナリアの累積の検出率が基準未満ならレベル2（以前は校正用バグの検出率で判定していた）
         var maturity = MaturityCalculator.Compute(Config(), Report(d3: true), Evidence(0.5, At, seeds: 1.0));
         Assert.Equal("2", maturity.Level);
-        Assert.Contains("カナリアの累積の検出率 50%", maturity.Reason, StringComparison.Ordinal);
+        Assert.Contains("カナリアの直近の検出率 50%", maturity.Reason, StringComparison.Ordinal);
         Assert.Equal(1.0, maturity.Metrics["seed_detection_rate"]?.GetValue<double>());
     }
 

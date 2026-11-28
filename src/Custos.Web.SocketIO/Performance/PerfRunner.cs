@@ -290,14 +290,27 @@ public static class PerfRunner
         ArgumentNullException.ThrowIfNull(lab);
         var profile = lab.Config.Environment.ResourceProfiles[lab.State.Profile ?? string.Empty];
         var series = await SeriesAsync(lab, profile.Validity.Runs, ConformanceGames, ConformanceConcurrency, 31, run, "variance", cancellationToken).ConfigureAwait(false);
-        var values = series.Valid.Select(m => m.P99Ms).ToList();
+
+        // ばらつきを見るパーセンタイルはプロファイルの validity.variance_percentile（既定 99）
+        var percentile = profile.Validity.VariancePercentile;
+        var values = VarianceValues(series.Valid, percentile);
         var verdict = MeasurementValidity.EvaluateSeries(values, profile.Validity);
+        var label = (percentile * 100).ToString("0.#", CultureInfo.InvariantCulture);
         return new JsonObject
         {
             ["ok"] = verdict.Comparable && !series.EnvironmentProblem,
-            ["summary"] = $"{values.Count} 回の99パーセンタイルの変動係数 {verdict.CoefficientOfVariation:P1}（上限 {profile.Validity.MaxCv:P1}）{(series.EnvironmentProblem ? "。3回続けて無効になった（環境の問題）" : string.Empty)}",
+            ["summary"] = $"{values.Count} 回の{label}パーセンタイルの変動係数 {verdict.CoefficientOfVariation:P1}（上限 {profile.Validity.MaxCv:P1}）{(series.EnvironmentProblem ? "。3回続けて無効になった（環境の問題）" : string.Empty)}",
+            ["percentile"] = percentile,
+            ["values_ms"] = new JsonArray(values.Select(v => (JsonNode?)JsonValue.Create(Math.Round(v, 1))).ToArray()),
             ["reasons"] = new JsonArray(verdict.Reasons.Select(r => (JsonNode?)JsonValue.Create(r)).ToArray()),
         };
+    }
+
+    /// <summary>F-4 で比べる値：各計測の応答時間の、指定したパーセンタイル（0〜1）。応答のない計測は除く。</summary>
+    public static IReadOnlyList<double> VarianceValues(IEnumerable<Measurement> measurements, double percentile)
+    {
+        ArgumentNullException.ThrowIfNull(measurements);
+        return measurements.Where(m => m.LatenciesMs.Count > 0).Select(m => Descriptive.Percentile(m.LatenciesMs, percentile)).ToList();
     }
 
     /// <summary>容量：基準を守れる最大の同時対局数（第23.6節の「換算するのは容量」、第26.4節）。</summary>

@@ -192,6 +192,36 @@ public static class MutationSeedAuthor
     /// <summary>変異を作る場所の候補（ファイル、行、変異の種類）。</summary>
     private sealed record Site(string File, int Line, Operator Op, int Index, string Before, string After);
 
+    /// <summary>既存の校正用バグ（seeds/*/patch.diff）が加える行。「ファイル\n加えた行（前後の空白を除く）」の形。</summary>
+    public static IReadOnlySet<string> ExistingChanges(Workspace workspace)
+    {
+        ArgumentNullException.ThrowIfNull(workspace);
+        var changes = new HashSet<string>(StringComparer.Ordinal);
+        var root = Path.Combine(workspace.VerifyRepo, "seeds");
+        if (!Directory.Exists(root))
+        {
+            return changes;
+        }
+
+        foreach (var patch in Directory.GetFiles(root, "patch.diff", SearchOption.AllDirectories))
+        {
+            string? file = null;
+            foreach (var line in File.ReadAllLines(patch))
+            {
+                if (line.StartsWith("+++ ", StringComparison.Ordinal))
+                {
+                    file = line[4..].Trim() is var target && target.StartsWith("b/", StringComparison.Ordinal) ? target[2..] : target;
+                }
+                else if (file != null && line.StartsWith('+'))
+                {
+                    changes.Add(file + "\n" + line[1..].Trim());
+                }
+            }
+        }
+
+        return changes;
+    }
+
     /// <summary>作る。paths はアプリのリポジトリの中の対象（前方一致）。</summary>
     public static async Task<IReadOnlyList<SeedDraft>> GenerateAsync(Workspace workspace, string appRepo, int count, int seed, IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
@@ -235,6 +265,10 @@ public static class MutationSeedAuthor
                 }
             }
         }
+
+        // 既存の校正用バグと同じ変異（同じファイルの同じ行を同じ形に変える）は作らない。シードを変えて増やすと重なりうる
+        var existing = ExistingChanges(workspace);
+        sites = sites.Where(s => !existing.Contains(s.File + "\n" + s.After.Trim())).ToList();
 
         // ファイルと変異の種類が偏らないよう、決まった順に混ぜてから、ファイルごとに順に取る
         var random = new Random(seed);
