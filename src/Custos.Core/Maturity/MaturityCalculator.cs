@@ -6,7 +6,7 @@ namespace Custos.Core.Maturity;
 
 /// <summary>
 /// 校正の根拠（設計書 第17.5節のレベル3の区分、第19.10節）。
-/// CanaryDetectionRate は毎ループのカナリアの累積の検出率（第19.7節。data/calibration/canaries.jsonl）。
+/// CanaryDetectionRate は毎ループのカナリアの直近の実行（既定3回）の検出率（第19.7節。data/calibration/canaries.jsonl）。
 /// MeasuredAt と Basis は校正（custos calibrate）の日時と根拠で、校正をしていなければ null と "none"。
 /// SeedDetectionRate は校正で仕込んだバグの検出率（自明な層を除く。参考の数値で、レベルの判定には使わない）。
 /// </summary>
@@ -70,7 +70,7 @@ public static class MaturityCalculator
             }
 
             missing.Add(calibration?.CanaryDetectionRate is { } r
-                ? (r < calibration.CanaryThreshold ? $"カナリアの累積の検出率 {r:P0} が基準 {calibration.CanaryThreshold:P0} 未満" : string.Empty)
+                ? (r < calibration.CanaryThreshold ? $"カナリアの直近の検出率 {r:P0} が基準 {calibration.CanaryThreshold:P0} 未満" : string.Empty)
                 : "カナリアの記録がない");
             if (calibration?.MeasuredAt == null)
             {

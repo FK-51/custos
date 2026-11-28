@@ -3,7 +3,7 @@ using Custos.Web.SocketIO.Calibration;
 
 namespace Custos.Web.SocketIO.Tests;
 
-/// <summary>カナリアの累積の検出率（設計書 第19.7節）。カナリアの表示・成熟度・リリース判定で同じ数え方をする。</summary>
+/// <summary>カナリアの直近の実行の検出率（設計書 第19.7節）。カナリアの表示・成熟度・リリース判定で同じ数え方をする。</summary>
 public sealed class CanaryRateTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "custos-canary-" + Guid.NewGuid().ToString("N"));
@@ -47,6 +47,47 @@ public sealed class CanaryRateTests : IDisposable
         var path = History("""{"name":"e","applied":true,"exercised":false,"detected":false}""");
         Assert.Null(CanaryRunner.CumulativeRate(path));
     }
+
+    [Fact]
+    public void OnlyTheLastThreeRunsAreCounted()
+    {
+        // 実行の ID（run）のある記録：古い2回の見逃しは数えず、直近3回だけを見る
+        var path = History(
+            """{"name":"a","applied":true,"detected":false,"run":"000001-canary"}""",
+            """{"name":"b","applied":true,"detected":false,"run":"000002-canary"}""",
+            """{"name":"a","applied":true,"detected":true,"run":"000003-canary"}""",
+            """{"name":"b","applied":true,"detected":true,"run":"000003-canary"}""",
+            """{"name":"a","applied":true,"detected":true,"run":"000004-canary"}""",
+            """{"name":"a","applied":true,"detected":false,"run":"000005-canary"}""");
+        Assert.Equal(0.75, CanaryRunner.CumulativeRate(path));
+    }
+
+    private static readonly string[] LegacyLines =
+    [
+        // 1回目（a、b）。同じ名前が2度目に出たところで次の実行
+        """{"name":"a","at":"2026-11-27T16:09:00+00:00"}""",
+        """{"name":"b","at":"2026-11-27T16:10:00+00:00"}""",
+        // 2回目（a、b）
+        """{"name":"a","at":"2026-11-27T16:12:00+00:00"}""",
+        """{"name":"b","at":"2026-11-27T16:13:00+00:00"}""",
+        // 3回目（c）：30分以上空いたので、名前が違っても次の実行
+        """{"name":"c","at":"2026-11-27T17:00:00+00:00"}""",
+        // 4回目（run のある記録に変わった）
+        """{"name":"d","run":"000010-canary","at":"2026-11-27T17:01:00+00:00"}""",
+        """{"name":"e","run":"000010-canary","at":"2026-11-27T17:02:00+00:00"}""",
+    ];
+
+    [Fact]
+    public void LegacyEntriesWithoutRunAreSplitByRepeatedNamesOrGaps()
+    {
+        var entries = LegacyLines.Select(l => JsonNode.Parse(l) ?? new JsonObject()).ToList();
+
+        Assert.Equal("a b c d e", Names(CanaryRunner.RecentEntries(entries, 3)));
+        Assert.Equal("d e", Names(CanaryRunner.RecentEntries(entries, 1)));
+        Assert.Equal(7, CanaryRunner.RecentEntries(entries, 10).Count);
+    }
+
+    private static string Names(IEnumerable<JsonNode> entries) => string.Join(' ', entries.Select(e => e["name"]?.ToString()));
 
     [Fact]
     public void UnknownExercisedIsCounted()

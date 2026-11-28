@@ -881,7 +881,13 @@ public static partial class ConfigParsers
                 v.Bool("steady_state_check") ?? d.SteadyStateCheck,
                 (int)(v.Whole("runs", false, 1, 1000) ?? d.Runs),
                 v.Ratio("detect_regression") ?? d.DetectRegression,
-                v.Ratio("max_cv") ?? d.MaxCv);
+                v.Ratio("max_cv") ?? d.MaxCv,
+                v.Ratio("variance_percentile") ?? d.VariancePercentile);
+            if (validity.VariancePercentile is <= 0 or > 1)
+            {
+                v.Get("variance_percentile")?.Error("variance_percentile は 0 より大きく 100 % 以下にしてください（例：95%）");
+            }
+
             v.Done();
         }
 

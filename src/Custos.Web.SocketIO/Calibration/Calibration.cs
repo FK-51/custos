@@ -533,7 +533,7 @@ public sealed class CanaryRunner
             var result = new CanaryResult(name, method, applied, applied && exercised != false && findings.Count > 0, detail, exercised, played);
             results.Add(result);
             Directory.CreateDirectory(Path.GetDirectoryName(history) ?? _lab.Workspace.DataDir);
-            await File.AppendAllTextAsync(history, Json.SerializeCompact(new { name, method, applied = result.Applied, exercised, detected = result.Detected, games = played, at = DateTimeOffset.UtcNow }) + "\n", cancellationToken).ConfigureAwait(false);
+            await File.AppendAllTextAsync(history, Json.SerializeCompact(new { name, method, applied = result.Applied, exercised, detected = result.Detected, games = played, run = _run.Id, at = DateTimeOffset.UtcNow }) + "\n", cancellationToken).ConfigureAwait(false);
         }
 
         _run.WriteJson("canaries.json", results);
@@ -541,7 +541,7 @@ public sealed class CanaryRunner
     }
 
     /// <summary>
-    /// 累積の検出率に数える試行か。数えないもの：異常が有効にならなかった（applied=false）、
+    /// 検出率に数える試行か。数えないもの：異常が有効にならなかった（applied=false）、
     /// 異常の箇所を通らなかった（exercised=false）、後からフレームワークの誤りが分かり判定が当てにならない（excluded=true。note に理由）。
     /// </summary>
     public static bool Counts(JsonNode entry)
@@ -550,7 +550,16 @@ public sealed class CanaryRunner
         return entry["applied"]?.GetValue<bool>() != false && entry["exercised"]?.GetValue<bool>() != false && entry["excluded"]?.GetValue<bool>() != true;
     }
 
-    /// <summary>累積の検出率（data/calibration/canaries.jsonl）。数える試行がなければ null。カナリアの表示・成熟度・リリース判定で同じものを使う。</summary>
+    /// <summary>
+    /// 検出率に数える、直近のカナリアの実行の回数（2026-11-28 利用者の決定）。以前は全履歴の累積で、判定器が足りなかった頃
+    /// （参照モデルがなかった頃）の見逃しが、判定器を足した後も検出率を下げ続けた。
+    /// </summary>
+    public const int RecentRuns = 3;
+
+    /// <summary>
+    /// 直近 <see cref="RecentRuns"/> 回の実行の検出率（data/calibration/canaries.jsonl）。数える試行がなければ null。
+    /// カナリアの表示・成熟度・リリース判定で同じものを使う。
+    /// </summary>
     public static double? CumulativeRate(string historyPath)
     {
         if (!File.Exists(historyPath))
@@ -558,8 +567,44 @@ public sealed class CanaryRunner
             return null;
         }
 
-        var all = File.ReadAllLines(historyPath).Where(l => l.Trim().Length > 0).Select(l => JsonNode.Parse(l)).OfType<JsonNode>().Where(Counts).ToList();
-        return all.Count == 0 ? null : (double)all.Count(n => n["detected"]?.GetValue<bool>() == true) / all.Count;
+        var entries = File.ReadAllLines(historyPath).Where(l => l.Trim().Length > 0).Select(l => JsonNode.Parse(l)).OfType<JsonNode>().ToList();
+        var counted = RecentEntries(entries, RecentRuns).Where(Counts).ToList();
+        return counted.Count == 0 ? null : (double)counted.Count(n => n["detected"]?.GetValue<bool>() == true) / counted.Count;
+    }
+
+    /// <summary>
+    /// 直近 runs 回の実行の記録（数えない試行も含む）。実行の区切りは、記録の run（実行の ID）が変わったところ。
+    /// run のない以前の記録は、同じカナリアが2度目に出たところ（1回の実行では同じカナリアを2度使わない）か、30分以上空いたところで区切る。
+    /// </summary>
+    public static IReadOnlyList<JsonNode> RecentEntries(IReadOnlyList<JsonNode> entries, int runs)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var groups = new List<List<JsonNode>>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        string? currentRun = null;
+        DateTimeOffset? last = null;
+        foreach (var entry in entries)
+        {
+            var run = entry["run"]?.ToString();
+            var name = entry["name"]?.ToString() ?? string.Empty;
+            DateTimeOffset? at = DateTimeOffset.TryParse(entry["at"]?.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var t) ? t : null;
+            var boundary = groups.Count == 0
+                || (run != null || currentRun != null
+                    ? !string.Equals(run, currentRun, StringComparison.Ordinal)
+                    : names.Contains(name) || (at is { } a && last is { } l && a - l > TimeSpan.FromMinutes(30)));
+            if (boundary)
+            {
+                groups.Add([]);
+                names.Clear();
+            }
+
+            groups[^1].Add(entry);
+            names.Add(name);
+            currentRun = run;
+            last = at ?? last;
+        }
+
+        return groups.Skip(Math.Max(0, groups.Count - runs)).SelectMany(g => g).ToList();
     }
 
     /// <summary>異常を入れずに1対局を回し、出た所見（網羅の不足を除く）の指紋を返す。</summary>

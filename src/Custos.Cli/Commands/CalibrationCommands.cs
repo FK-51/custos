@@ -268,11 +268,11 @@ public static class CalibrationCommands
             text.AppendLine(CultureInfo.InvariantCulture, $"| {r.Name} | {r.Method} | {(r.Applied ? "はい" : "いいえ")} | {exercised} | {(r.Detected ? "はい" : "いいえ")} | {r.Detail.Replace("|", "\\|", StringComparison.Ordinal)} |");
         }
 
-        // 異常の箇所を通らなかったもの（exercised=false）は、見逃しではないので数えない（累積の検出率も同じ）
+        // 異常の箇所を通らなかったもの（exercised=false）は、見逃しではないので数えない（直近の検出率も同じ）
         var counted = results.Where(r => r.Exercised != false).ToList();
         var skipped = results.Count - counted.Count;
         text.AppendLine();
-        text.AppendLine(CultureInfo.InvariantCulture, $"今回：{counted.Count(r => r.Detected)}/{counted.Count} 個を検出{(skipped > 0 ? $"（ほかに {skipped} 個は {CanaryRunner.MaxGames} 対局まで回しても異常の箇所を通らず、数えない）" : string.Empty)}。累積の検出率：{rate:P0}（劣化の兆候として監視する。1回の結果から検出率は推定しない）");
+        text.AppendLine(CultureInfo.InvariantCulture, $"今回：{counted.Count(r => r.Detected)}/{counted.Count} 個を検出{(skipped > 0 ? $"（ほかに {skipped} 個は {CanaryRunner.MaxGames} 対局まで回しても異常の箇所を通らず、数えない）" : string.Empty)}。直近 {CanaryRunner.RecentRuns} 回の検出率：{rate:P0}（劣化の兆候として監視する。1回の結果から検出率は推定しない）");
         run.WriteText("canary.md", text.ToString());
         var allFound = counted.Count > 0 && counted.All(r => r.Detected);
         run.Seal(allFound ? "passed" : "failed");
@@ -505,7 +505,7 @@ public static class CalibrationCommands
         }
 
         var report = newest with { Items = infos.Values.OrderBy(i => i.Id, StringComparer.Ordinal).ToList(), Results = results.Values.OrderBy(r => r.Id, StringComparer.Ordinal).ToList() };
-        // レベル3の条件の「カナリアの検出率」は、毎ループのカナリアの累積（第17.5節、第19.7節）。リリース判定と同じ数え方。
+        // レベル3の条件の「カナリアの検出率」は、毎ループのカナリアの直近3回の実行（第17.5節、第19.7節）。リリース判定と同じ数え方。
         // 以前は校正で仕込んだバグの検出率をカナリアの検出率として渡していた（校正用バグの検出率は参考の数値として別に出す）
         var latest = Path.Combine(context.Workspace.DataDir, "calibration", "latest.json");
         var calibration = File.Exists(latest) ? System.Text.Json.JsonSerializer.Deserialize<CalibrationResult>(File.ReadAllText(latest), Json.Options) : null;
