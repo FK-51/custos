@@ -55,6 +55,7 @@ public static class CommandTable
         new("ledger build", "ledger build", "確認対象の台帳を作る", AgentCommands.LedgerBuildAsync),
         new("explore", "explore [--role explorer|attacker] [--targets N] [--agent scripted|claude-code]", "AIによる探索（台帳から割り当てる）", AgentCommands.ExploreAsync),
         new("loop", "loop [--iterations N] [--agent scripted|claude-code]", "探索・判定・修正のループを回す", AgentCommands.LoopAsync),
+        new("fix", "fix --bug <ID> [--agent scripted|claude-code]", "登録簿の不具合を修正役に直させ、コミットの入口でコミットする", AgentCommands.FixAsync),
         new("hidden run", "hidden run", "隠しシナリオを実行する（リリース判定のときだけ）", AgentCommands.HiddenAsync),
         new("keys init", "keys init [--owner <名前>]", "フレームワークの署名鍵を作る", RegistryCommands.KeysInitAsync),
         new("intake check", "intake check --repo <dir> --base <ref> --head <ref>", "取り込み口の検査", RegistryCommands.IntakeCheckAsync),

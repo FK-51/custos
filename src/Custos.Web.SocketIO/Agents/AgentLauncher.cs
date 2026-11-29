@@ -311,6 +311,7 @@ public static class RolePrompts
         - 試した操作（送ったイベントと値）は、すべてレポートの actions に正確に書いてください。書いた操作は通信の記録と機械的に照合されます。
         {{UsersRule}}
         - 結論（bug / no_bug）は、観察した事実に基づいて書いてください。確かめられなかったことは notes に「未確認」と書いてください。
+        - bug のときは、summary に、何が誤っているか（正しくはどうなるべきか）を1〜2文で書いてください。
         """;
 
     /// <summary>攻撃役。</summary>
@@ -360,6 +361,7 @@ public static class RolePrompts
           "result":{"type":"string","enum":["bug","no_bug"]},
           "actions":{"type":"array","items":{"type":"object","required":["user","event","args"],"properties":{"user":{"type":"string"},"event":{"type":"string"},"args":{"type":"array"},"note":{"type":"string"}}}},
           "users":{"type":"object","description":"actions の user の名前ごとに、その接続の socket.id。接続を作り直したときは、使ったすべての socket.id をカンマで区切る","additionalProperties":{"type":"string"}},
+          "summary":{"type":"string","description":"result が bug のとき、何が誤っているか（正しくはどうなるべきか）を1〜2文で"},
           "notes":{"type":"string"}}}
         """;
 }
