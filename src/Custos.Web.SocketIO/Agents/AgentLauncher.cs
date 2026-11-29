@@ -284,6 +284,7 @@ public static class RolePrompts
         - /workspace はアプリのリポジトリの複製です（読み取りのみ。変更しないでください）。
         - テスト用API（/__verify/*）、DB、判定の仕組みは使えません。使おうとしないでください。
         - 試した操作（送ったイベントと値）は、すべてレポートの actions に正確に書いてください。書いた操作は通信の記録と機械的に照合されます。
+        {{UsersRule}}
         - 結論（bug / no_bug）は、観察した事実に基づいて書いてください。確かめられなかったことは notes に「未確認」と書いてください。
         """;
 
@@ -293,7 +294,14 @@ public static class RolePrompts
         - アプリは {{publicUrl}} で動いています。外部への通信はできません。
         - 目標：相手の手札を知る、他人の席を使う、手番や規則を破る、サーバーを落とす、他人の画面でスクリプトを動かす、対局を止める。
         - テスト用API、DB、判定の仕組みは使えません。試した操作はすべて actions に正確に書いてください。
+        {{UsersRule}}
         """;
+
+    /// <summary>
+    /// レポートの users の書き方。手順の照合は、user の名前から socket.id を引き、その接続から送られたイベントを探す（ReportChecker）。
+    /// 名前の説明を書かれると照合できない（2026-11-29、探索役の最初の試行で 66 件すべてが照合できなかった）。
+    /// </summary>
+    public const string UsersRule = "- レポートの users には、actions の user の名前ごとに、その利用者の接続の socket.id（接続した後の socket.id の値そのもの）を書いてください。説明は notes に書きます。同じ利用者が接続し直したり、対局ごとに接続を作り直したりしたときは、使ったすべての socket.id をカンマで区切って並べてください。";
 
     /// <summary>修正役。何が失敗したかは渡すが、どう判定しているかは渡さない（第12.6節）。</summary>
     public const string Fixer = """
@@ -323,10 +331,10 @@ public static class RolePrompts
 
     /// <summary>探索のレポートの JSON スキーマ（第12.4節）。</summary>
     public const string ReportSchema = """
-        {"type":"object","required":["result","actions","notes"],"properties":{
+        {"type":"object","required":["result","actions","users","notes"],"properties":{
           "result":{"type":"string","enum":["bug","no_bug"]},
           "actions":{"type":"array","items":{"type":"object","required":["user","event","args"],"properties":{"user":{"type":"string"},"event":{"type":"string"},"args":{"type":"array"},"note":{"type":"string"}}}},
-          "users":{"type":"object","additionalProperties":{"type":"string"}},
+          "users":{"type":"object","description":"actions の user の名前ごとに、その接続の socket.id。接続を作り直したときは、使ったすべての socket.id をカンマで区切る","additionalProperties":{"type":"string"}},
           "notes":{"type":"string"}}}
         """;
 }

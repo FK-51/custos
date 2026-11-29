@@ -129,6 +129,61 @@ public sealed class ClaudeLauncherTests : IDisposable
         Assert.Contains("症状の記録が見つからない", LoopRunner.Reproduction("BUG-0999", [], [finding], []), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void StepsMatchThroughEverySocketIdOfAUser()
+    {
+        // 探索役が対局ごとに接続を作り直した：A は s1 と s3、B は s2
+        var eio = new Dictionary<string, string>(StringComparer.Ordinal) { ["e1"] = "s1", ["e2"] = "s2", ["e3"] = "s3" };
+        var records = new[]
+        {
+            Sent(1, "e1", "registPlayer", """[{"name":"ExpA"}]"""),
+            Sent(2, "e2", "registPlayer", """[{"name":"ExpB"}]"""),
+            Sent(3, "e3", "registPlayer", """[{"name":"ExpA"}]"""),
+            Sent(4, "e3", "playerChoice", "[5]"),
+        };
+        var actions = new List<TrialAction>
+        {
+            new("A", "registPlayer", [JsonNode.Parse("""{"name":"ExpA"}""")]),
+            new("B", "registPlayer", [JsonNode.Parse("""{"name":"ExpB"}""")]),
+            new("A", "playerChoice", [JsonValue.Create(5)]),
+        };
+
+        var both = ReportChecker.MatchSteps(actions, new Dictionary<string, string> { ["A"] = "s1, s3", ["B"] = "s2" }, eio, records);
+        Assert.Equal(3, both.Matched);
+        Assert.Empty(both.Unmapped);
+
+        // 最初の接続だけだと、2局目の操作は照合できない
+        Assert.Equal(2, ReportChecker.MatchSteps(actions, new Dictionary<string, string> { ["A"] = "s1", ["B"] = "s2" }, eio, records).Matched);
+
+        // 他人の接続から送られた操作は数えない
+        Assert.Equal(1, ReportChecker.MatchSteps(actions, new Dictionary<string, string> { ["A"] = "s2", ["B"] = "s2" }, eio, records).Matched);
+
+        // 名前の説明を書いた（2026-11-29 の最初の試行）：照合できず、どの利用者かが分かる
+        var described = ReportChecker.MatchSteps(actions, new Dictionary<string, string> { ["A"] = "ExpA（ルーム作成者）", ["B"] = "ExpB（参加者）" }, eio, records);
+        Assert.Equal(0, described.Matched);
+        Assert.Equal(["A", "B"], described.Unmapped);
+    }
+
+    [Fact]
+    public void ExplorerAndAttackerAreToldToWriteSocketIds()
+    {
+        Assert.Contains(RolePrompts.UsersRule, RolePrompts.Explorer("http://edge"), StringComparison.Ordinal);
+        Assert.Contains(RolePrompts.UsersRule, RolePrompts.Attacker("http://edge"), StringComparison.Ordinal);
+        var schema = JsonNode.Parse(RolePrompts.ReportSchema)!;
+        Assert.Contains("users", schema["required"]!.AsArray().Select(n => n!.GetValue<string>()));
+    }
+
+    private static Custos.SocketIO.Wire.RecordEntry Sent(long seq, string sid, string name, string args) => new()
+    {
+        Seq = seq,
+        Kind = "eio",
+        Dir = "c2s",
+        Sio = "event",
+        Sid = sid,
+        EventName = name,
+        Args = JsonNode.Parse(args),
+    };
+
     private static async Task Git(string repo, params string[] args)
     {
         var result = await ProcessRunner.RunAsync("git", ["-C", repo, .. args], timeout: TimeSpan.FromMinutes(1));
