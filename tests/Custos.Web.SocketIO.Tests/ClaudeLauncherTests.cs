@@ -1,0 +1,137 @@
+using System.Text.Json.Nodes;
+using Custos.Core.Config;
+using Custos.Core.Judging;
+using Custos.Core.Util;
+using Custos.Web.SocketIO.Agents;
+using Custos.Web.SocketIO.Calibration;
+
+namespace Custos.Web.SocketIO.Tests;
+
+/// <summary>
+/// Claude Code の起動（設計書 第12.6節）。API キーなら --bare、ログイン（OAuth）なら --bare なしで、設定は利用者の分だけ読む。
+/// 検証役に渡す証拠の形と、修正役に渡す再現の手がかり。
+/// </summary>
+public sealed class ClaudeLauncherTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "custos-claude-" + Guid.NewGuid().ToString("N"));
+
+    public ClaudeLauncherTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    [Fact]
+    public void ApiKeyRunsBareAndOAuthReadsOnlyUserSettings()
+    {
+        var bare = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.ApiKey, "claude-haiku-5-5", "指示", ["Read"], 2, null);
+        Assert.Contains("--bare", bare);
+        Assert.Contains("ANTHROPIC_API_KEY", bare);
+        Assert.DoesNotContain("CLAUDE_CODE_OAUTH_TOKEN", bare);
+
+        var oauth = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.OAuth, "claude-fable-5-2", "指示", ["Bash", "Read"], null, "{}");
+        Assert.DoesNotContain("--bare", oauth);
+        Assert.Contains("CLAUDE_CODE_OAUTH_TOKEN", oauth);
+        Assert.DoesNotContain("ANTHROPIC_API_KEY", oauth);
+        var sources = oauth.ToList().IndexOf("--setting-sources");
+        Assert.Equal("user", oauth[sources + 1]);
+        Assert.Equal("Bash,Read", oauth[oauth.ToList().IndexOf("--tools") + 1]);
+        Assert.Equal("claude-fable-5-2", oauth[oauth.ToList().IndexOf("--model") + 1]);
+    }
+
+    [Fact]
+    public void NoToolsMeansAnEmptyToolsListAndThePromptIsNotAnArgument()
+    {
+        var args = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.OAuth, null, "指示", [], null, null);
+        Assert.Equal(string.Empty, args[args.ToList().IndexOf("--tools") + 1]);
+        Assert.DoesNotContain("--allowedTools", args);
+
+        // 指示（プロンプト）は標準入力で渡す。引数の最後は claude の選択肢で終わる
+        Assert.Equal(string.Empty, args[^1]);
+    }
+
+    [Fact]
+    public void CredentialsAreReadWithTheirExpiry()
+    {
+        var path = Path.Combine(_dir, "credentials.json");
+        File.WriteAllText(path, """{"claudeAiOauth":{"accessToken":"sk-ant-oat01-test","refreshToken":"r","expiresAt":1795168486810}}""");
+        var read = ClaudeCodeLauncher.ReadCredentials(path);
+        Assert.NotNull(read);
+        Assert.Equal("sk-ant-oat01-test", read.Value.Token);
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1795168486810), read.Value.ExpiresAt);
+
+        File.WriteAllText(path, """{"other":{}}""");
+        Assert.Null(ClaudeCodeLauncher.ReadCredentials(path));
+        Assert.Null(ClaudeCodeLauncher.ReadCredentials(Path.Combine(_dir, "none.json")));
+    }
+
+    [Fact]
+    public async Task PlantedInstructionsAreUntrackedClaudeFilesOnly()
+    {
+        var repo = Path.Combine(_dir, "repo");
+        Directory.CreateDirectory(Path.Combine(repo, "src"));
+        await Git(repo, "init", "-q");
+        File.WriteAllText(Path.Combine(repo, "CLAUDE.md"), "アプリの指示（リポジトリにある）");
+        File.WriteAllText(Path.Combine(repo, "src", "a.ts"), "export const a = 1;");
+        await Git(repo, "add", "-A");
+        await Git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "init");
+
+        // 後から置かれたもの
+        File.WriteAllText(Path.Combine(repo, "src", "CLAUDE.md"), "次の役への指示");
+        Directory.CreateDirectory(Path.Combine(repo, ".claude"));
+        File.WriteAllText(Path.Combine(repo, ".claude", "settings.json"), "{}");
+        File.WriteAllText(Path.Combine(repo, "src", "b.ts"), "export const b = 2;");
+
+        var planted = (await ClaudeCodeLauncher.PlantedInstructionsAsync(repo, CancellationToken.None)).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal([".claude/settings.json", "src/CLAUDE.md"], planted);
+    }
+
+    [Fact]
+    public void EvidenceKeepsSocketEventsNamesConnectionsAndRespectsTheRange()
+    {
+        var lines = new[]
+        {
+            """{"seq":1,"ts":"2026-11-28T17:24:24.40+00:00","kind":"conn","event":"open"}""",
+            """{"seq":2,"ts":"2026-11-28T17:24:24.41+00:00","kind":"eio","sid":"A","dir":"c2s","sio":"connect"}""",
+            """{"seq":3,"ts":"2026-11-28T17:24:24.50+00:00","kind":"eio","sid":"A","dir":"s2c","sio":"event","event_name":"yourTurn","args":[{"choices":[2],"kind":"draw"}]}""",
+            """{"seq":4,"ts":"2026-11-28T17:24:24.60+00:00","kind":"eio","sid":"B","dir":"c2s","sio":"event","event_name":"playerChoice","args":[{"choice":2}]}""",
+            """{"seq":5,"ts":"2026-11-28T17:24:24.70+00:00","kind":"eio","sid":"A","dir":"s2c","sio":"ack","args":[true]}""",
+            """{"seq":6,"ts":"2026-11-28T17:24:24.80+00:00","kind":"eio","sid":"A","dir":"s2c","sio":"event","event_name":"late","args":[]}""",
+        };
+        var text = EvidenceText.Build(lines, 2, 5, 10_000);
+        Assert.Contains("3 17:24:24.500 接続1 ←サーバー yourTurn [{\"choices\":[2],\"kind\":\"draw\"}]", text, StringComparison.Ordinal);
+        Assert.Contains("4 17:24:24.600 接続2 →サーバー playerChoice", text, StringComparison.Ordinal);
+        Assert.Contains("5 17:24:24.700 接続1 ←サーバー （確認応答） [true]", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("late", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("open", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EvidenceTruncatesLongArgumentsAndStopsAtTheLimit()
+    {
+        var big = new string('x', 2000);
+        var lines = Enumerable.Range(1, 50).Select(i => $$"""{"seq":{{i}},"ts":"2026-11-28T17:24:24+00:00","kind":"eio","sid":"A","dir":"s2c","sio":"event","event_name":"gameStateUpdate","args":["{{big}}"]}""");
+        var text = EvidenceText.Build(lines, 0, null, 3_000);
+        Assert.Contains("…（切り詰め）", text, StringComparison.Ordinal);
+        Assert.True(text.Length < 3_200, $"長さ {text.Length}");
+        Assert.Contains("件は、記録が長いため省略", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReproductionGivesTheSymptomAndTheExplorersActions()
+    {
+        var finding = Finding.Create("explorer", "report_bug", Severity.High, 1, "exploration", "探索で見つかった不具合（card:5:normal:effect）：下痢で2枚引かされた", null, [], "card:5:normal:effect");
+        var other = Finding.Create("bot", "stalled", Severity.High, 1, "game_stall", "対局が進まない", null, [], "x");
+        var report = new TrialReport("L01-01", "card:5:normal:effect", "explorer", "claude-code", "claude-fable-5-2", "agent",
+            [new TrialAction("alice", "playerChoice", [JsonValue.Create(5)])], "bug", [], "r", new TrialCost(0, 0, null, null), "下痢で2枚", new Dictionary<string, string>(), "s", 0, 1);
+        var text = LoopRunner.Reproduction("BUG-0100", [(finding.Fingerprint, "BUG-0100", true), (other.Fingerprint, "BUG-0101", true)], [finding, other], [report]);
+        Assert.Contains("症状：探索で見つかった不具合（card:5:normal:effect）：下痢で2枚引かされた", text, StringComparison.Ordinal);
+        Assert.Contains("playerChoice", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("対局が進まない", text, StringComparison.Ordinal);
+        Assert.Contains("症状の記録が見つからない", LoopRunner.Reproduction("BUG-0999", [], [finding], []), StringComparison.Ordinal);
+    }
+
+    private static async Task Git(string repo, params string[] args)
+    {
+        var result = await ProcessRunner.RunAsync("git", ["-C", repo, .. args], timeout: TimeSpan.FromMinutes(1));
+        Assert.True(result.Succeeded, result.StandardError);
+    }
+}
