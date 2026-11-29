@@ -93,7 +93,7 @@ public sealed class ReportChecker
         {
             var sids = userSids.TryGetValue(action.User, out var set) ? set : [];
             var wanted = JsJson.Stringify(action.Args);
-            if (sent.Any(e => sids.Contains(e.Sid!) && e.EventName == action.Event && JsJson.Stringify(e.Args ?? new JsonArray()) == wanted))
+            if (sent.Any(e => e.Sid is { } sid && sids.Contains(sid) && e.EventName == action.Event && JsJson.Stringify(e.Args ?? new JsonArray()) == wanted))
             {
                 matched++;
             }
