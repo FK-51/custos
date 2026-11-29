@@ -40,6 +40,7 @@ cd ~/work
 # 段階3：探索と修正のループ（API キーがなければ --agent scripted）
 ./bin/custos ledger build
 ./bin/custos loop --iterations 1 --agent scripted
+./bin/custos fix --bug BUG-0042 --agent claude-code   # 登録簿の不具合を修正役に直させる（ループで直せなかったもの）
 ./bin/custos hidden run
 
 # 段階4：校正と統計
@@ -58,8 +59,9 @@ cd ~/work
 
 ## AIエージェント（Claude Code）
 
-- 起動は `claude -p --bare --output-format json --json-schema … --max-budget-usd …` を、サンドボックスのコンテナの中で行う。
-- `--bare` は API キー以外の認証を読まないので、`ANTHROPIC_API_KEY` を CLI を動かす環境に設定する（ファイルには書かない。キーは起動したプロセスにだけ渡す）。
+- 起動は `claude -p --output-format json --json-schema … --max-budget-usd …` を、サンドボックスのコンテナの中で行う。指示は標準入力で渡し、使えるツールは `--tools` で絞る。
+- 認証：`ANTHROPIC_API_KEY` が CLI を動かす環境にあれば、それを渡して `--bare` で起動する（ファイルには書かない）。なければ、ホストの Claude のログイン（`~/.claude/.credentials.json`。`CUSTOS_CLAUDE_CREDENTIALS` で変えられる）のアクセストークンだけを渡し、`--setting-sources user` で起動する。ホストで一度 `claude` を起動してログインしておく。
+- rootless の Docker では、役をコンテナの root（`IS_SANDBOX=1`）で動かす（作業用の複製がコンテナの中で root の持ち物に見えるため。設計書 第12.6節）。
 - モデルの API への通信は、`custos up --egress` で起動する出口のプロキシ（許可した宛先だけ）を通る。
 
 ## 結果

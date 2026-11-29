@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using Custos.Core.Judging;
+using Custos.Core.Results;
 using Custos.Core.Util;
 using Custos.Registry;
 using Custos.Registry.Bugs;
@@ -83,8 +84,6 @@ public static class AgentCommands
         var agent = args.Get("agent") ?? "scripted";
         var paths = RegistryPaths.From(context.Workspace);
         var registry = BugRegistry.OpenAdmin(paths.RegistryDb);
-        var sign = File.Exists(Path.Combine(context.Workspace.SecretsDir, "framework_signing_ed25519"));
-
         IReadOnlyList<(string, string, bool)> Register(IEnumerable<Finding> findings, string finder)
         {
             var result = FindingRegistrar.Register(registry, findings, finder);
@@ -92,29 +91,7 @@ public static class AgentCommands
             return result;
         }
 
-        async Task<string?> CommitAsync(string bugId, string detail, CancellationToken token)
-        {
-            // コミットの入口（第20.4節）：作業用の複製の差分を、対象アプリのリポジトリに、種類と署名を付けてコミットする
-            var repo = context.Workspace.AppRepo;
-            RegistryCommands.RefuseReadOnly(repo);
-            var diff = await ProcessRunner.RunAsync("git", ["-C", context.Workspace.SandboxWorkspaceDir, "diff", "HEAD", "--binary"], timeout: TimeSpan.FromMinutes(1), cancellationToken: token).ConfigureAwait(false);
-            var patch = run.WriteText($"fixes/{bugId}/fix.patch", diff.StandardOutput);
-            var apply = await ProcessRunner.RunAsync("git", ["-C", repo, "apply", "--index", patch], timeout: TimeSpan.FromMinutes(1), cancellationToken: token).ConfigureAwait(false);
-            if (!apply.Succeeded)
-            {
-                CliContext.Log($"修正を対象アプリのリポジトリに当てられません：{apply.StandardError}");
-                return null;
-            }
-
-            var gateway = new CommitGateway(new GitClient(repo), new CommitGatewayOptions(paths, RequireRegressionTest: false, DetectMixed: true, Sign: sign, SigningKeyPath: sign ? Path.Combine(context.Workspace.SecretsDir, "framework_signing_ed25519") : null, UseCheckpoint: false, CopyRegressionTests: true, VerifyRepoRoot: context.Workspace.VerifyRepo, CommitterName: null, CommitterEmail: null));
-            var result = await gateway.CommitAsync(new CommitRequest("fix", bugId, $"fix: {bugId} の修正（修正役 {agent}）\n\n{detail}", "dev_agent", false, null, null), token).ConfigureAwait(false);
-            if (!result.Committed)
-            {
-                CliContext.Log("コミットの入口で止められました：" + string.Join("／", result.Problems));
-            }
-
-            return result.Committed ? result.Commit : null;
-        }
+        Task<string?> CommitAsync(string bugId, string detail, CancellationToken token) => CommitFixAsync(context, run, agent, bugId, detail, token);
 
         var iterations = await new LoopRunner(context.Lab, run, CliContext.Log).RunAsync((int)args.Number("iterations", 1), (int)args.Number("targets", 4), agent, CommitAsync, Register, cancellationToken).ConfigureAwait(false);
         var text = new StringBuilder();
@@ -135,6 +112,106 @@ public static class AgentCommands
         run.Seal(sandbox?["ok"]?.GetValue<bool>() == true ? "passed" : "failed");
         CliContext.Out(text.ToString());
         return sandbox?["ok"]?.GetValue<bool>() == true ? 0 : 1;
+    }
+
+    /// <summary>
+    /// 修正のコミット（コミットの入口。第20.4節）：作業用の複製の差分を、対象アプリのリポジトリに、種類と署名を付けてコミットする。
+    /// 成功しても失敗しても、最後に作業用の複製を対象アプリの HEAD にそろえる（差分は fixes/&lt;ID&gt;/fix.patch に残る）。
+    /// </summary>
+    private static async Task<string?> CommitFixAsync(CliContext context, Run run, string agent, string bugId, string detail, CancellationToken token)
+    {
+        var repo = context.Workspace.AppRepo;
+        RegistryCommands.RefuseReadOnly(repo);
+        var paths = RegistryPaths.From(context.Workspace);
+        var sign = File.Exists(Path.Combine(context.Workspace.SecretsDir, "framework_signing_ed25519"));
+        try
+        {
+            var diff = await ProcessRunner.RunAsync("git", ["-C", context.Workspace.SandboxWorkspaceDir, "diff", "HEAD", "--binary"], timeout: TimeSpan.FromMinutes(1), cancellationToken: token).ConfigureAwait(false);
+            var patch = run.WriteText($"fixes/{bugId}/fix.patch", diff.StandardOutput);
+            var apply = await ProcessRunner.RunAsync("git", ["-C", repo, "apply", "--index", patch], timeout: TimeSpan.FromMinutes(1), cancellationToken: token).ConfigureAwait(false);
+            if (!apply.Succeeded)
+            {
+                CliContext.Log($"修正を対象アプリのリポジトリに当てられません：{apply.StandardError}");
+                return null;
+            }
+
+            var gateway = new CommitGateway(new GitClient(repo), new CommitGatewayOptions(paths, RequireRegressionTest: false, DetectMixed: true, Sign: sign, SigningKeyPath: sign ? Path.Combine(context.Workspace.SecretsDir, "framework_signing_ed25519") : null, UseCheckpoint: false, CopyRegressionTests: true, VerifyRepoRoot: context.Workspace.VerifyRepo, CommitterName: null, CommitterEmail: null));
+            var result = await gateway.CommitAsync(new CommitRequest("fix", bugId, $"fix: {bugId} の修正（修正役 {agent}）\n\n{detail}", "dev_agent", false, null, null), token).ConfigureAwait(false);
+            if (!result.Committed)
+            {
+                CliContext.Log("コミットの入口で止められました：" + string.Join("／", result.Problems));
+                // 当てた差分だけを戻す（対象アプリのリポジトリのほかの変更には触らない）
+                await ProcessRunner.RunAsync("git", ["-C", repo, "apply", "-R", "--index", patch], timeout: TimeSpan.FromMinutes(1), cancellationToken: token).ConfigureAwait(false);
+            }
+
+            return result.Committed ? result.Commit : null;
+        }
+        finally
+        {
+            await Fixer.ResetWorkspaceAsync(context.Lab, token).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// custos fix --bug &lt;ID&gt; [--agent scripted|claude-code]：登録簿の不具合を修正役に渡して直させ、コミットの入口でコミットする（第2.4節の修正を単独で）。
+    /// ループは、その周で新しく見つかった不具合だけを修正役に渡す。前の周で見つかり、直せなかったもの（修正役が動かなかった、など）に使う。
+    /// 再現の手がかりは、その不具合を見つけた探索のレポート（notes と操作）。回帰の確認は、作り直したビルドで次のループか stage1 で行う。
+    /// </summary>
+    public static async Task<int> FixAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(args);
+        var bugId = args.Get("bug") ?? throw new CustosException("--bug <ID> を指定してください");
+        var agent = args.Get("agent") ?? "scripted";
+        var registry = BugRegistry.OpenAdmin(RegistryPaths.From(context.Workspace).RegistryDb);
+        var bug = registry.Get(bugId) ?? throw new CustosException($"登録簿に {bugId} がない");
+        var run = context.Results.Begin("fix", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["bug"] = bugId, ["agent"] = agent });
+
+        // 見つけた探索のレポート（bug_ids にこの ID があるもの。新しい実行から）
+        TrialReport? report = null;
+        var runs = Path.Combine(context.Workspace.ResultsDir, "runs");
+        foreach (var file in Directory.Exists(runs) ? Directory.GetDirectories(runs).OrderDescending(StringComparer.Ordinal).SelectMany(d => Directory.Exists(Path.Combine(d, "trials")) ? Directory.GetFiles(Path.Combine(d, "trials"), "report.json", SearchOption.AllDirectories) : []) : [])
+        {
+            var candidate = System.Text.Json.JsonSerializer.Deserialize<TrialReport>(await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false), Json.Options);
+            if (candidate?.BugIds.Contains(bugId, StringComparer.Ordinal) == true)
+            {
+                report = candidate;
+                break;
+            }
+        }
+
+        // 前の役の変更を残さない
+        await Fixer.ResetWorkspaceAsync(context.Lab, cancellationToken).ConfigureAwait(false);
+        var model = context.Config.Agents?.Roles.GetValueOrDefault("fixer")?.Model;
+        var reproduction = LoopRunner.ReproductionFromReport(bugId, bug.Title, bug.Detail, report);
+        run.WriteText($"fixes/{bugId}/reproduction.txt", reproduction);
+        var (changed, detail) = await new Fixer(context.Lab, run, agent, model, CliContext.Log).ProposeAsync(bugId, reproduction, cancellationToken).ConfigureAwait(false);
+        string? sha = null;
+        if (changed)
+        {
+            sha = await CommitFixAsync(context, run, agent, bugId, detail, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await Fixer.ResetWorkspaceAsync(context.Lab, cancellationToken).ConfigureAwait(false);
+        }
+
+        var summary = new JsonObject
+        {
+            ["bug"] = bugId,
+            ["agent"] = agent,
+            ["model"] = model,
+            ["report"] = report?.TrialId,
+            ["changed"] = changed,
+            ["commit"] = sha,
+            ["detail"] = detail,
+        };
+        run.WriteJson("fix.json", summary);
+        var text = sha != null ? $"{bugId}：コミット {sha[..Math.Min(8, sha.Length)]}（回帰の確認は、作り直したビルドで行う）\n{detail}" : $"{bugId}：コミットしなかった（{(changed ? "コミットの入口で止められた" : "変更なし")}）\n{detail}";
+        run.WriteText("fix.md", text);
+        run.Seal(sha != null ? "passed" : "failed");
+        CliContext.Out(text);
+        return sha != null ? 0 : 1;
     }
 
     /// <summary>custos hidden run：隠しシナリオを回す（リリース判定のときだけ）。</summary>

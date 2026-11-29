@@ -187,6 +187,20 @@ public sealed class ClaudeLauncherTests : IDisposable
         Assert.Contains("users", required.Select(n => n?.GetValue<string>()));
     }
 
+    [Fact]
+    public void ReproductionFromAReportKeepsTheNotesAndCutsLongActions()
+    {
+        var actions = Enumerable.Range(1, 500).Select(i => new TrialAction("A", "playerChoice", [JsonValue.Create(i)])).ToList();
+        var report = new TrialReport("L01-04", "free:L01-04", "explorer", "claude-code", "claude-fable-5-2", "agent", actions, "bug", [], "r", new TrialCost(0, 0, null, null), "要約：降参すると結果の通知が2回届く\n詳しく", new Dictionary<string, string>(), "s", 0, 1) { BugIds = ["BUG-0042"] };
+        var text = LoopRunner.ReproductionFromReport("BUG-0042", "題名", null, report, 2_000);
+        Assert.Contains("要約：降参すると結果の通知が2回届く", text, StringComparison.Ordinal);
+        Assert.Contains("以降は省略", text, StringComparison.Ordinal);
+        Assert.True(text.Length < 2_400, $"長さ {text.Length}");
+
+        // レポートがなければ登録簿の題名
+        Assert.Contains("症状：題名", LoopRunner.ReproductionFromReport("BUG-0042", "題名", "詳細", null), StringComparison.Ordinal);
+    }
+
     private static Custos.SocketIO.Wire.RecordEntry Sent(long seq, string sid, string name, string args) => new()
     {
         Seq = seq,

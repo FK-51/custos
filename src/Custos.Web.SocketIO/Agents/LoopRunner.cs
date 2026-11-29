@@ -203,7 +203,11 @@ public sealed class ClaudeCodeExplorer : IExplorer
             evidence.Add(new TrialEvidence("log", Path.GetRelativePath(_run.Dir, run.TranscriptPath), "エージェントの出力"));
         }
 
-        return new TrialReport(trialId, entry?.Id ?? $"free:{trialId}", _role, "claude-code", _model, "agent", actions, run.Ok ? output["result"]?.ToString() ?? "no_bug" : "no_bug", evidence, $"records:{session}:{from.ToString(CultureInfo.InvariantCulture)}-{to.ToString(CultureInfo.InvariantCulture)}", run.Cost, run.Ok ? output["notes"]?.ToString() ?? string.Empty : "エージェントが動かなかった（未確認）：" + run.Error, users, session, from, to);
+        // 不具合の要約（summary）を notes の先頭に置く。登録簿の題名は notes の先頭から作るので、長い notes の途中に症状が埋もれない
+        var summary = output["summary"]?.ToString();
+        var notes = output["notes"]?.ToString() ?? string.Empty;
+        notes = string.IsNullOrWhiteSpace(summary) ? notes : $"要約：{summary.Trim()}\n{notes}";
+        return new TrialReport(trialId, entry?.Id ?? $"free:{trialId}", _role, "claude-code", _model, "agent", actions, run.Ok ? output["result"]?.ToString() ?? "no_bug" : "no_bug", evidence, $"records:{session}:{from.ToString(CultureInfo.InvariantCulture)}-{to.ToString(CultureInfo.InvariantCulture)}", run.Cost, run.Ok ? notes : "エージェントが動かなかった（未確認）：" + run.Error, users, session, from, to);
     }
 }
 
@@ -237,6 +241,7 @@ public sealed class Fixer
     public async Task<(bool Changed, string Detail)> ProposeAsync(string bugId, string reproduction, CancellationToken cancellationToken)
     {
         var workspace = _lab.Workspace.SandboxWorkspaceDir;
+        string? explanation = null;
         if (_agent == "claude-code")
         {
             var launcher = new ClaudeCodeLauncher(_lab);
@@ -246,6 +251,8 @@ public sealed class Fixer
             {
                 return (false, "修正役が動かなかった：" + run.Error);
             }
+
+            explanation = run.ResultText;
         }
         else
         {
@@ -262,9 +269,27 @@ public sealed class Fixer
             }
         }
 
+        // 新しく作ったファイルも差分に入れる（git diff HEAD は、追跡していないファイルを出さない）
+        await ProcessRunner.RunAsync("git", ["-C", workspace, "add", "-A", "--intent-to-add"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
         var diff = await ProcessRunner.RunAsync("git", ["-C", workspace, "diff", "HEAD", "--stat"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
-        _log($"修正の提案（{bugId}）：{diff.StandardOutput.Trim()}");
-        return (diff.StandardOutput.Trim().Length > 0, diff.StandardOutput.Trim());
+        var stat = diff.StandardOutput.Trim();
+        _log($"修正の提案（{bugId}）：{(stat.Length > 0 ? stat : "変更なし")}");
+        var detail = string.IsNullOrWhiteSpace(explanation) ? stat : $"{stat}\n\n修正役の説明：\n{(explanation.Length > 4000 ? explanation[..4000] + "…" : explanation.Trim())}";
+        return (stat.Length > 0, detail);
+    }
+
+    /// <summary>
+    /// 作業用の複製（サンドボックスの /workspace）を、対象アプリのリポジトリの今の HEAD にそろえ、変更と追跡していないファイルを消す。
+    /// 修正をコミットした後（複製の HEAD は古いままで、次の修正の差分に前の修正が混じる）と、修正の前（前の役の変更を残さない）に使う。
+    /// </summary>
+    public static async Task ResetWorkspaceAsync(Lab.Lab lab, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(lab);
+        var workspace = lab.Workspace.SandboxWorkspaceDir;
+        var fetch = await ProcessRunner.RunAsync("git", ["-C", workspace, "fetch", "--quiet", lab.Workspace.AppRepo, "HEAD"], timeout: TimeSpan.FromMinutes(2), cancellationToken: cancellationToken).ConfigureAwait(false);
+        fetch.EnsureSuccess("作業用の複製を対象アプリの HEAD にそろえる（fetch）");
+        (await ProcessRunner.RunAsync("git", ["-C", workspace, "reset", "--quiet", "--hard", "FETCH_HEAD"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("作業用の複製を対象アプリの HEAD にそろえる（reset）");
+        (await ProcessRunner.RunAsync("git", ["-C", workspace, "clean", "-fdq"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("作業用の複製を対象アプリの HEAD にそろえる（clean）");
     }
 }
 
@@ -395,6 +420,31 @@ public sealed class LoopRunner
                 {
                     text.AppendLine("  探索役が送った操作（利用者、イベント、引数）：" + Json.SerializeCompact(report.Actions.Select(a => new { a.User, a.Event, a.Args })));
                 }
+            }
+        }
+
+        return text.Length == 0 ? $"登録簿の {bugId}（症状の記録が見つからない）" : text.ToString();
+    }
+
+    /// <summary>
+    /// 登録簿の不具合（custos fix）の再現の手がかり：見つけた探索のレポートの notes（症状）と、送った操作。レポートがなければ登録簿の題名と詳細。
+    /// 操作は長いと切り詰める（探索役は数百件の操作を書くことがある）。
+    /// </summary>
+    public static string ReproductionFromReport(string bugId, string? title, string? detail, TrialReport? report, int maxActionsChars = 20_000)
+    {
+        var text = new System.Text.StringBuilder();
+        if (report != null)
+        {
+            text.AppendLine("- 症状（探索役のレポート）：" + report.Notes);
+            var actions = Json.SerializeCompact(report.Actions.Select(a => new { a.User, a.Event, a.Args }));
+            text.AppendLine("  探索役が送った操作（利用者、イベント、引数）：" + (actions.Length > maxActionsChars ? actions[..maxActionsChars] + "…（以降は省略）" : actions));
+        }
+        else if (title != null)
+        {
+            text.AppendLine("- 症状：" + title);
+            if (detail != null)
+            {
+                text.AppendLine("  " + detail);
             }
         }
 
