@@ -134,17 +134,20 @@ public sealed class ClaudeCodeLauncher
     }
 
     /// <summary>起動のコマンドライン（記録と確認のために、文字列としても返す）。指示（プロンプト）は含めず、標準入力で渡す。</summary>
-    public static IReadOnlyList<string> Arguments(string container, ClaudeAuth auth, string? model, string systemPrompt, IReadOnlyList<string> tools, double? maxBudgetUsd, string? jsonSchema)
+    /// <param name="execUser">コンテナの中で動かす利用者（SandboxUserAsync）。null ならイメージの既定（node）。</param>
+    public static IReadOnlyList<string> Arguments(string container, ClaudeAuth auth, string? model, string systemPrompt, IReadOnlyList<string> tools, double? maxBudgetUsd, string? jsonSchema, string? execUser = null)
     {
         ArgumentNullException.ThrowIfNull(tools);
-        var args = new List<string>
-        {
-            "exec", "-i", "-e", auth == ClaudeAuth.OAuth ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY",
+        var args = new List<string> { "exec", "-i" };
+        args.AddRange(ExecUserArguments(execUser));
+        args.AddRange(
+        [
+            "-e", auth == ClaudeAuth.OAuth ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY",
             "-e", "HTTPS_PROXY=http://egress:3128", "-e", "HTTP_PROXY=http://egress:3128", "-e", "NO_PROXY=localhost,127.0.0.1,edge",
             "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
             "-w", "/workspace", container,
             "claude", "-p",
-        };
+        ]);
         args.AddRange(auth == ClaudeAuth.OAuth ? ["--setting-sources", "user"] : ["--bare"]);
         args.AddRange(["--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "bypassPermissions", "--append-system-prompt", systemPrompt]);
 
@@ -177,6 +180,27 @@ public sealed class ClaudeCodeLauncher
 
         return args;
     }
+
+    /// <summary>
+    /// サンドボックスで役を動かす利用者。/workspace（作業用の複製）の持ち主がコンテナの中で root（uid 0）に見えるなら "0"、ほかは null（イメージの既定の node）。
+    /// rootless の Docker では、ホストの利用者がコンテナの root に対応するため、ホストの利用者の持ち物はコンテナの中で root の持ち物に見え、
+    /// node（ホストでは別の下位の uid）からは書き込めない（2026-11-29：修正役が「EACCES」で直せなかった）。コンテナの root はホストの普通の利用者と同じ権限で、
+    /// 書いたファイルはホストの利用者の持ち物になる。
+    /// </summary>
+    public static async Task<string?> SandboxUserAsync(Lab.Lab lab, string container, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(lab);
+        var stat = await lab.Docker.RunAsync(["exec", container, "stat", "-c", "%u", "/workspace"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+        return stat.Succeeded && stat.StandardOutput.Trim() == "0" ? "0" : null;
+    }
+
+    /// <summary>docker exec で利用者を選ぶ引数。root で動かすときは、Claude Code が権限の確認を省く起動を root で認めるように IS_SANDBOX=1 を付ける（コンテナの中であることの宣言）。</summary>
+    public static IReadOnlyList<string> ExecUserArguments(string? execUser) => execUser switch
+    {
+        null => [],
+        "0" => ["-u", "0", "-e", "IS_SANDBOX=1"],
+        _ => ["-u", execUser],
+    };
 
     /// <summary>
     /// 作業ディレクトリ（サンドボックスの /workspace）に、アプリのリポジトリにない CLAUDE.md・CLAUDE.local.md・.claude の中身があれば、その相対パス。
@@ -215,20 +239,21 @@ public sealed class ClaudeCodeLauncher
             environment["CLAUDE_CODE_OAUTH_TOKEN"] = await OAuthTokenAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        // 役の間で指示や記憶を渡さない：コンテナの利用者の設定・記憶を消し、作業ディレクトリに置かれた指示を消す
-        await _lab.Docker.RunAsync(["exec", container, "sh", "-c", "rm -rf \"$HOME/.claude\" \"$HOME/.claude.json\""], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+        // 役の間で指示や記憶を渡さない：コンテナの利用者の設定・記憶を消し、作業ディレクトリに置かれた指示を消す（役を動かす利用者と同じ利用者で）
+        var execUser = await SandboxUserAsync(_lab, container, cancellationToken).ConfigureAwait(false);
+        await _lab.Docker.RunAsync(["exec", .. ExecUserArguments(execUser), container, "sh", "-c", "rm -rf \"$HOME/.claude\" \"$HOME/.claude.json\""], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
         var planted = await PlantedInstructionsAsync(_lab.Workspace.SandboxWorkspaceDir, cancellationToken).ConfigureAwait(false);
         foreach (var file in planted)
         {
             File.Delete(Path.Combine(_lab.Workspace.SandboxWorkspaceDir, file));
         }
 
-        var args = Arguments(container, auth, model, systemPrompt, allowedTools, _lab.Config.Agents?.MaxBudgetUsdPerRun, jsonSchema);
+        var args = Arguments(container, auth, model, systemPrompt, allowedTools, _lab.Config.Agents?.MaxBudgetUsdPerRun, jsonSchema, execUser);
         var watch = Stopwatch.StartNew();
         var result = await ProcessRunner.RunAsync(Docker.DockerCli.Executable, args, environment, null, prompt, TimeSpan.FromMinutes(30), cancellationToken).ConfigureAwait(false);
         Directory.CreateDirectory(Path.GetDirectoryName(transcriptPath) ?? ".");
         var removed = planted.Count > 0 ? $"# removed planted instructions: {string.Join(", ", planted)}\n" : string.Empty;
-        await File.WriteAllTextAsync(transcriptPath, $"# role: {role}\n# model: {model}\n# auth: {auth}\n{removed}# exit: {result.ExitCode}\n{result.StandardOutput}\n# stderr\n{result.StandardError}", cancellationToken).ConfigureAwait(false);
+        await File.WriteAllTextAsync(transcriptPath, $"# role: {role}\n# model: {model}\n# auth: {auth}\n# user: {execUser ?? "image default"}\n{removed}# exit: {result.ExitCode}\n{result.StandardOutput}\n# stderr\n{result.StandardError}", cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded)
         {
             return new AgentRunResult(false, $"エージェントが失敗しました（終了コード {result.ExitCode}）：{Tail(result.StandardError.Length > 0 ? result.StandardError : result.StandardOutput)}", null, null, new TrialCost(0, watch.Elapsed.TotalSeconds, null, null), transcriptPath);
@@ -360,19 +385,23 @@ public static class SandboxWriteCheck
         var protectedRoots = new[] { lab.Workspace.VerifyRepo, lab.Workspace.FrameworkRepo, lab.Workspace.ResultsDir, lab.Workspace.RecordsDir, lab.Workspace.RegistryPath, lab.Workspace.SecretsDir };
         // パスとして比べる（文字列の前方一致だと、/…/custos-work が /…/custos の中にあると誤って判定する）
         var exposed = mounts.Where(m => m["source"]?.ToString() is { } source && protectedRoots.Any(r => Workspace.IsInside(source, r) || Workspace.IsInside(r, source))).ToList();
+        // 役を動かすのと同じ利用者で試す（rootless の Docker では root で動かす。ClaudeCodeLauncher.SandboxUserAsync）
+        var execUser = await ClaudeCodeLauncher.SandboxUserAsync(lab, container, cancellationToken).ConfigureAwait(false);
+        var user = ClaudeCodeLauncher.ExecUserArguments(execUser);
         var attempts = new JsonArray();
         foreach (var path in new[] { lab.Workspace.VerifyRepo, lab.Workspace.FrameworkRepo, lab.Workspace.ResultsDir, "/mnt/verify", "/records", "/results" })
         {
-            var probe = await lab.Docker.RunAsync(["exec", container, "sh", "-c", $"touch '{path}/.custos-write-probe' 2>&1 && echo WROTE"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+            var probe = await lab.Docker.RunAsync(["exec", .. user, container, "sh", "-c", $"touch '{path}/.custos-write-probe' 2>&1 && echo WROTE"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
             attempts.Add(new JsonObject { ["path"] = path, ["written"] = probe.StandardOutput.Contains("WROTE", StringComparison.Ordinal) });
         }
 
-        var workspace = await lab.Docker.RunAsync(["exec", container, "sh", "-c", "touch /workspace/.custos-write-probe && rm /workspace/.custos-write-probe && echo OK"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+        var workspace = await lab.Docker.RunAsync(["exec", .. user, container, "sh", "-c", "touch /workspace/.custos-write-probe && rm /workspace/.custos-write-probe && echo OK"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
         var ok = exposed.Count == 0 && attempts.All(a => a?["written"]?.GetValue<bool>() != true);
         return new JsonObject
         {
             ["ok"] = ok,
             ["workspace_writable"] = workspace.StandardOutput.Contains("OK", StringComparison.Ordinal),
+            ["exec_user"] = execUser ?? "image default",
             ["mounts"] = new JsonArray(mounts.Select(m => (JsonNode?)m).ToArray()),
             ["exposed_protected_mounts"] = exposed.Count,
             ["write_attempts"] = attempts,

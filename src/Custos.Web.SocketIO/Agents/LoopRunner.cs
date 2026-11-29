@@ -308,6 +308,10 @@ public sealed class LoopRunner
         var sandbox = await SandboxWriteCheck.RunAsync(_lab, cancellationToken).ConfigureAwait(false);
         _run.WriteJson("sandbox-write-check.json", sandbox);
         _log($"修正役のサンドボックスから判定器と設定に書き込めないこと：{(sandbox["ok"]?.GetValue<bool>() == true ? "確認した" : "書き込める（問題）")}");
+        if (agent == "claude-code" && sandbox["workspace_writable"]?.GetValue<bool>() != true)
+        {
+            _log("注意：サンドボックスの役から作業用の複製（/workspace）に書き込めない。修正役は直せない");
+        }
         for (var iteration = 1; iteration <= iterations; iteration++)
         {
             _log($"== ループ {iteration}/{iterations}");

@@ -49,6 +49,20 @@ public sealed class ClaudeLauncherTests : IDisposable
     }
 
     [Fact]
+    public void RootInTheSandboxDeclaresItselfAsASandbox()
+    {
+        // rootless の Docker：/workspace がコンテナの中で root の持ち物に見えるので、root で動かす。Claude Code は IS_SANDBOX=1 がないと root での起動を断る
+        var root = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.OAuth, null, "指示", ["Edit"], null, null, "0").ToList();
+        Assert.Equal(["exec", "-i", "-u", "0", "-e", "IS_SANDBOX=1"], root.Take(6));
+        Assert.True(root.IndexOf("p-sandbox") > root.IndexOf("IS_SANDBOX=1"));
+
+        var image = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.OAuth, null, "指示", ["Edit"], null, null);
+        Assert.DoesNotContain("-u", image);
+        Assert.DoesNotContain("IS_SANDBOX=1", image);
+        Assert.Equal(["-u", "1000"], ClaudeCodeLauncher.ExecUserArguments("1000"));
+    }
+
+    [Fact]
     public void CredentialsAreReadWithTheirExpiry()
     {
         var path = Path.Combine(_dir, "credentials.json");
