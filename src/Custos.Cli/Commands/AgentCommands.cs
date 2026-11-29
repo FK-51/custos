@@ -167,18 +167,9 @@ public static class AgentCommands
         var bug = registry.Get(bugId) ?? throw new CustosException($"登録簿に {bugId} がない");
         var run = context.Results.Begin("fix", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["bug"] = bugId, ["agent"] = agent });
 
-        // 見つけた探索のレポート（bug_ids にこの ID があるもの。新しい実行から）
-        TrialReport? report = null;
-        var runs = Path.Combine(context.Workspace.ResultsDir, "runs");
-        foreach (var file in Directory.Exists(runs) ? Directory.GetDirectories(runs).OrderDescending(StringComparer.Ordinal).SelectMany(d => Directory.Exists(Path.Combine(d, "trials")) ? Directory.GetFiles(Path.Combine(d, "trials"), "report.json", SearchOption.AllDirectories) : []) : [])
-        {
-            var candidate = System.Text.Json.JsonSerializer.Deserialize<TrialReport>(await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false), Json.Options);
-            if (candidate?.BugIds.Contains(bugId, StringComparer.Ordinal) == true)
-            {
-                report = candidate;
-                break;
-            }
-        }
+        // 見つけた探索のレポート（bug_ids にこの ID があるもの。なければ題名の確認対象と見つかった時刻から）
+        var report = LoopRunner.FindReportForBug(Path.Combine(context.Workspace.ResultsDir, "runs"), bugId, bug.Title, bug.FoundAt);
+        CliContext.Log(report != null ? $"再現の手がかり：探索のレポート {report.TrialId}（{report.TargetId}）" : "見つけた探索のレポートがない。登録簿の題名と詳細を渡す");
 
         // 前の役の変更を残さない
         await Fixer.ResetWorkspaceAsync(context.Lab, cancellationToken).ConfigureAwait(false);

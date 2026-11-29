@@ -201,6 +201,33 @@ public sealed class ClaudeLauncherTests : IDisposable
         Assert.Contains("症状：題名", LoopRunner.ReproductionFromReport("BUG-0042", "題名", "詳細", null), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TheReportOfABugIsFoundByIdOrByTargetAndTime()
+    {
+        var runs = Path.Combine(_dir, "runs");
+        TrialReport Report(string trial, string target, string result, string notes, params string[] bugs) =>
+            new(trial, target, "explorer", "claude-code", "m", "agent", [], result, [], "r", new TrialCost(0, 0, null, null), notes, new Dictionary<string, string>(), "s", 0, 1) { BugIds = bugs };
+        void Write(string run, DateTimeOffset started, TrialReport report)
+        {
+            var dir = Path.Combine(runs, run, "trials", report.TrialId);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(runs, run, "run.json"), $$"""{"id":"{{run}}","started_at":"{{started:O}}"}""");
+            File.WriteAllText(Path.Combine(dir, "report.json"), System.Text.Json.JsonSerializer.Serialize(report, Json.Options));
+        }
+
+        var t0 = DateTimeOffset.Parse("2026-11-29T08:27:00+00:00", System.Globalization.CultureInfo.InvariantCulture);
+        Write("000169-loop", t0, Report("L01-04", "free:L01-04", "bug", "降参で通知が2回"));            // 以前のループ：ファイルに ID がない
+        Write("000171-loop", t0.AddHours(2), Report("L01-04", "free:L01-04", "bug", "後の実行"));       // 後の実行の、同じ名前の試行
+        Write("000172-loop", t0.AddHours(3), Report("L01-02", "card:3/normal/effect_result", "bug", "id あり", "BUG-0050"));
+
+        Assert.Equal("L01-02", LoopRunner.FindReportForBug(runs, "BUG-0050", null, t0)?.TrialId);
+        var old = LoopRunner.FindReportForBug(runs, "BUG-0042", "探索で見つかった不具合（free:L01-04）：【重要…", t0.AddMinutes(19));
+        Assert.NotNull(old);
+        Assert.Equal("降参で通知が2回", old.Notes);
+        Assert.Null(LoopRunner.FindReportForBug(runs, "BUG-0042", "探索で見つかった不具合（free:L01-04）：…", t0.AddMinutes(-5)));
+        Assert.Null(LoopRunner.FindReportForBug(runs, "BUG-0001", "DB への読み書きが失敗する", t0.AddDays(1)));
+    }
+
     private static Custos.SocketIO.Wire.RecordEntry Sent(long seq, string sid, string name, string args) => new()
     {
         Seq = seq,
