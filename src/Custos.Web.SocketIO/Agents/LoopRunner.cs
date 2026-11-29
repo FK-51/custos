@@ -458,6 +458,26 @@ public sealed class LoopRunner
     }
 
     /// <summary>
+    /// 修正のコミットの1行目：「fix: 不具合の要約（ID、修正役）」。要約は登録簿の題名から、探索の定型の前置き（「探索で見つかった不具合（…）：」「要約：」）を除き、
+    /// 長ければ切る。題名がなければ「fix: ID の修正（修正役）」（以前は常にこれで、履歴から何を直したか分からなかった）。
+    /// </summary>
+    public static string FixSubject(string bugId, string? title, string agent)
+    {
+        var text = (title ?? string.Empty).Trim();
+        text = System.Text.RegularExpressions.Regex.Replace(text, "^探索で見つかった不具合（[^）]*）：", string.Empty);
+        text = System.Text.RegularExpressions.Regex.Replace(text, "^要約：", string.Empty);
+        text = text.Split('\n')[0].Trim().TrimEnd('…');
+        if (text.StartsWith('【') || text.Length == 0)
+        {
+            return $"fix: {bugId} の修正（修正役 {agent}）";
+        }
+
+        const int max = 72;
+        var head = text.Length > max ? text[..max] + "…" : text;
+        return $"fix: {head}（{bugId}、修正役 {agent}）";
+    }
+
+    /// <summary>
     /// 登録簿の不具合を見つけた探索のレポートを探す。まず bug_ids にその ID があるもの。なければ（以前のループはレポートのファイルに ID を書いていなかった）、
     /// 題名「探索で見つかった不具合（確認対象）：…」の確認対象が同じで、結果が bug のレポートのうち、見つかった時刻の前に始まった最後の実行のもの。
     /// runs は results/runs の実行のディレクトリ。

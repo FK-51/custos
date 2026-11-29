@@ -136,7 +136,8 @@ public static class AgentCommands
             }
 
             var gateway = new CommitGateway(new GitClient(repo), new CommitGatewayOptions(paths, RequireRegressionTest: false, DetectMixed: true, Sign: sign, SigningKeyPath: sign ? Path.Combine(context.Workspace.SecretsDir, "framework_signing_ed25519") : null, UseCheckpoint: false, CopyRegressionTests: true, VerifyRepoRoot: context.Workspace.VerifyRepo, CommitterName: null, CommitterEmail: null));
-            var result = await gateway.CommitAsync(new CommitRequest("fix", bugId, $"fix: {bugId} の修正（修正役 {agent}）\n\n{detail}", "dev_agent", false, null, null), token).ConfigureAwait(false);
+            var title = BugRegistry.OpenAdmin(paths.RegistryDb).Get(bugId)?.Title;
+            var result = await gateway.CommitAsync(new CommitRequest("fix", bugId, $"{LoopRunner.FixSubject(bugId, title, agent)}\n\n{detail}", "dev_agent", false, null, null), token).ConfigureAwait(false);
             if (!result.Committed)
             {
                 CliContext.Log("コミットの入口で止められました：" + string.Join("／", result.Problems));

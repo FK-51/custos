@@ -228,6 +228,18 @@ public sealed class ClaudeLauncherTests : IDisposable
         Assert.Null(LoopRunner.FindReportForBug(runs, "BUG-0001", "DB への読み書きが失敗する", t0.AddDays(1)));
     }
 
+    [Fact]
+    public void FixCommitsSayWhatWasFixed()
+    {
+        Assert.Equal("fix: 降参すると結果の通知が2回届く（BUG-0042、修正役 claude-code）", LoopRunner.FixSubject("BUG-0042", "探索で見つかった不具合（free:L01-04）：要約：降参すると結果の通知が2回届く\n詳しく", "claude-code"));
+        Assert.Equal("fix: identifyResultPage を誰でも送れる（BUG-0043、修正役 claude-code）", LoopRunner.FixSubject("BUG-0043", "identifyResultPage を誰でも送れる", "claude-code"));
+
+        // 要約のない以前の探索のレポート（notes の頭が定型の注意書き）や、題名がないときは ID だけ
+        Assert.Equal("fix: BUG-0042 の修正（修正役 claude-code）", LoopRunner.FixSubject("BUG-0042", "探索で見つかった不具合（free:L01-04）：【重要：actions は全量ではありません】…", "claude-code"));
+        Assert.Equal("fix: BUG-0001 の修正（修正役 scripted）", LoopRunner.FixSubject("BUG-0001", null, "scripted"));
+        Assert.EndsWith("…（BUG-0100、修正役 claude-code）", LoopRunner.FixSubject("BUG-0100", new string('あ', 200), "claude-code"), StringComparison.Ordinal);
+    }
+
     private static Custos.SocketIO.Wire.RecordEntry Sent(long seq, string sid, string name, string args) => new()
     {
         Seq = seq,

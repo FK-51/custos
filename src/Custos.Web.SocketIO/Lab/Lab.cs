@@ -665,3 +665,18 @@ public sealed class Lab : IAsyncDisposable
         _sessionLock.Dispose();
     }
 }
+
+/// <summary>
+/// 出口のプロキシ（custos up --egress）が動いているか。検証環境を作り直す処理（品質チェック、校正）は、始めたときと同じ設定で作り直す
+/// （以前は出口なしで作り直したので、校正の後の AI の役（検証役など）がモデルの API に届かなかった。2026-11-29）。
+/// </summary>
+public static class EgressCheck
+{
+    /// <summary>動いているか。</summary>
+    public static async Task<bool> RunningAsync(Lab lab, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(lab);
+        var egress = await lab.Docker.InspectAsync(Containers.Egress(lab.Project), cancellationToken).ConfigureAwait(false);
+        return egress?["State"]?["Running"]?.GetValue<bool>() == true;
+    }
+}

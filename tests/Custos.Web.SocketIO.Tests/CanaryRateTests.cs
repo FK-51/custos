@@ -125,6 +125,17 @@ public sealed class SeedChecksStoreTests : IDisposable
     }
 
     [Fact]
+    public void SeveralDecksAreTriedAndTheDeckIsKept()
+    {
+        // 山札（乱数のシード）は以前の唯一の値から 1 ずつ。0 以下でも1通りは試す
+        Assert.Equal([20261126L, 20261127L, 20261128L], SeedChecker.RngSeeds(3));
+        Assert.Equal([20261126L], SeedChecker.RngSeeds(0));
+
+        SeedStore.SaveChecks(_path, [new SeedCheckResult("seed-069", true, true, false, "R2", "V2", "山札（乱数のシード 20261128）で。", 20261128)]);
+        Assert.Equal(20261128, SeedStore.LoadChecks(_path).Single().RngSeed);
+    }
+
+    [Fact]
     public void MissingFileIsEmpty()
     {
         Assert.Empty(SeedStore.LoadChecks(_path));
