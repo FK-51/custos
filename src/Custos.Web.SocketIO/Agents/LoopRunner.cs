@@ -347,11 +347,14 @@ public sealed class LoopRunner
             var machineRegistered = register(machine, $"custos-bot@{FrameworkInfo.Version}");
             var newBugs = registered.Concat(machineRegistered).Where(r => r.Created).Select(r => r.BugId).Distinct(StringComparer.Ordinal).ToList();
 
-            // 修正役 → コミットの入口
+            // 修正役 → コミットの入口。修正役のサンドボックスから登録簿は見えないので、症状（所見の説明）と、探索役が送った操作を渡す。
+            // 判定の仕組み（どの判定器か、どう判定しているか）は渡さない（第12.6節）
             var fixes = new List<FixResult>();
+            var allFindings = bugFindings.Concat(machine).ToList();
+            var allRegistered = registered.Concat(machineRegistered).ToList();
             foreach (var bug in newBugs)
             {
-                var (changed, detail) = await fixer.ProposeAsync(bug, $"登録簿 {bug} を参照（再現は記録 {Path.GetFileName(_lab.Records.Dir)}）", cancellationToken).ConfigureAwait(false);
+                var (changed, detail) = await fixer.ProposeAsync(bug, Reproduction(bug, allRegistered, allFindings, checkedReports.Select(r => r.Report)), cancellationToken).ConfigureAwait(false);
                 if (!changed)
                 {
                     fixes.Add(new FixResult(bug, false, null, detail));
@@ -370,6 +373,28 @@ public sealed class LoopRunner
         }
 
         return results;
+    }
+
+    /// <summary>修正役に渡す、不具合の症状と再現の手がかり。</summary>
+    public static string Reproduction(string bugId, IEnumerable<(string Fingerprint, string BugId, bool Created)> registered, IReadOnlyList<Finding> findings, IEnumerable<TrialReport> reports)
+    {
+        ArgumentNullException.ThrowIfNull(registered);
+        ArgumentNullException.ThrowIfNull(findings);
+        var reportList = (reports ?? []).ToList();
+        var text = new System.Text.StringBuilder();
+        foreach (var fingerprint in registered.Where(r => r.BugId == bugId).Select(r => r.Fingerprint).Distinct(StringComparer.Ordinal))
+        {
+            foreach (var finding in findings.Where(f => f.Fingerprint == fingerprint).Take(1))
+            {
+                text.AppendLine("- 症状：" + finding.Summary);
+                foreach (var report in reportList.Where(r => r.Result == "bug" && finding.Summary.Contains(r.TargetId, StringComparison.Ordinal)).Take(1))
+                {
+                    text.AppendLine("  探索役が送った操作（利用者、イベント、引数）：" + Json.SerializeCompact(report.Actions.Select(a => new { a.User, a.Event, a.Args })));
+                }
+            }
+        }
+
+        return text.Length == 0 ? $"登録簿の {bugId}（症状の記録が見つからない）" : text.ToString();
     }
 
     private static int SeverityRank(string severity) => severity switch

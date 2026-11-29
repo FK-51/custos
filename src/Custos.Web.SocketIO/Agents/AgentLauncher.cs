@@ -9,15 +9,36 @@ namespace Custos.Web.SocketIO.Agents;
 /// <summary>エージェントの1回の実行の結果。</summary>
 public sealed record AgentRunResult(bool Ok, string? Error, string? ResultText, JsonNode? Structured, TrialCost Cost, string? TranscriptPath);
 
+/// <summary>Claude Code の認証の方法。</summary>
+public enum ClaudeAuth
+{
+    /// <summary>使えない。</summary>
+    None,
+
+    /// <summary>API キー（ANTHROPIC_API_KEY）。--bare で起動する。</summary>
+    ApiKey,
+
+    /// <summary>
+    /// Claude のログイン（サブスクリプション）。--bare は OAuth を読まないので使えない。アクセストークンだけを CLAUDE_CODE_OAUTH_TOKEN で渡し、
+    /// リフレッシュトークンはサンドボックスに渡さない（中で更新されて、ホストのログインが無効になることを避ける）。
+    /// </summary>
+    OAuth,
+}
+
 /// <summary>
 /// 役割ごとの AI エージェント（Claude Code）の起動（設計書 第12.6節「AIエージェントの起動」、第18.9節）。
-/// - サンドボックスのコンテナの中で、非対話モード（-p）かつ --bare で起動する。作業ディレクトリのフックや指示（CLAUDE.md）、MCP は読まない。
-/// - 役割ごとの指示、モデル、使えるツール、予算は、フレームワークが起動時に明示的に渡す。
+/// - サンドボックスのコンテナの中で、非対話モード（-p）で起動する。API キーなら --bare（作業ディレクトリのフックや指示（CLAUDE.md）、MCP を読まない）。
+///   ログイン（OAuth）なら --bare が使えないので、設定は利用者の分だけ読み（--setting-sources user。作業ディレクトリの .claude の設定とフックは読まない）、
+///   起動の前に、コンテナの利用者の設定・記憶と、作業ディレクトリに後から置かれた CLAUDE.md・.claude を消す（役の間で指示や記憶を渡さない）。
+/// - 役割ごとの指示、モデル、使えるツール（--tools）、予算は、フレームワークが起動時に明示的に渡す。指示（プロンプト）は標準入力で渡す。
 /// - 結果は構造化した形（--output-format json、--json-schema）で受け取り、費用をレポートのコスト欄に記録する。
-/// - モデルの API への通信は、出口のプロキシ（許可した宛先だけ）を通す。API キーは起動したプロセスにだけ環境変数で渡し、ファイルに残さない。
+/// - モデルの API への通信は、出口のプロキシ（許可した宛先だけ）を通す。鍵やトークンは起動したプロセスにだけ環境変数で渡し、ファイルに残さない。
 /// </summary>
 public sealed class ClaudeCodeLauncher
 {
+    /// <summary>トークンの残りがこれより短ければ、起動の前にホストの claude で更新する。</summary>
+    private static readonly TimeSpan RefreshMargin = TimeSpan.FromMinutes(30);
+
     private readonly Lab.Lab _lab;
 
     /// <summary>作る。</summary>
@@ -26,12 +47,24 @@ public sealed class ClaudeCodeLauncher
         _lab = lab;
     }
 
-    /// <summary>使えるか（API キーがあり、出口のプロキシ付きで起動しているか）。使えなければ理由。</summary>
+    /// <summary>ログインの資格情報のファイル（CUSTOS_CLAUDE_CREDENTIALS。既定は ~/.claude/.credentials.json）。</summary>
+    public static string CredentialsPath =>
+        Environment.GetEnvironmentVariable("CUSTOS_CLAUDE_CREDENTIALS") is { Length: > 0 } path
+            ? path
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", ".credentials.json");
+
+    /// <summary>使う認証の方法。API キーがあればそれを、なければログイン（CLAUDE_CODE_OAUTH_TOKEN か資格情報のファイル）を使う。</summary>
+    public static ClaudeAuth Auth =>
+        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")) ? ClaudeAuth.ApiKey
+        : !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN")) || File.Exists(CredentialsPath) ? ClaudeAuth.OAuth
+        : ClaudeAuth.None;
+
+    /// <summary>使えるか（認証の手段があり、サンドボックスを使っているか）。使えなければ理由。</summary>
     public string? Unavailable()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")))
+        if (Auth == ClaudeAuth.None)
         {
-            return "ANTHROPIC_API_KEY がありません（--bare は API キー以外の認証を読まない。設計書 第12.6節）";
+            return $"ANTHROPIC_API_KEY も、Claude のログイン（CLAUDE_CODE_OAUTH_TOKEN、または {CredentialsPath}）もありません";
         }
 
         if (!_lab.Config.Environment.Nodes.Sandbox)
@@ -42,27 +75,92 @@ public sealed class ClaudeCodeLauncher
         return null;
     }
 
-    /// <summary>起動のコマンドライン（記録と確認のために、文字列としても返す）。</summary>
-    public static IReadOnlyList<string> Arguments(string container, string? model, string systemPrompt, IReadOnlyList<string> allowedTools, double? maxBudgetUsd, string? jsonSchema, string prompt)
+    /// <summary>資格情報のファイルから、アクセストークンと期限を読む。読めなければ null。</summary>
+    public static (string Token, DateTimeOffset ExpiresAt)? ReadCredentials(string path)
     {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            var oauth = JsonNode.Parse(File.ReadAllText(path))?["claudeAiOauth"];
+            if (oauth?["accessToken"]?.ToString() is not { Length: > 0 } token)
+            {
+                return null;
+            }
+
+            var expires = oauth["expiresAt"]?.GetValue<long>() is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : DateTimeOffset.MaxValue;
+            return (token, expires);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// ログインのアクセストークン。CLAUDE_CODE_OAUTH_TOKEN があればそれ。なければ資格情報のファイルから読み、期限が近ければ、
+    /// ホストの claude を空のディレクトリで1回だけ短く動かして更新させてから読み直す（更新はホストの claude に任せる）。
+    /// </summary>
+    public static async Task<string> OAuthTokenAsync(CancellationToken cancellationToken)
+    {
+        if (Environment.GetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN") is { Length: > 0 } fromEnvironment)
+        {
+            return fromEnvironment;
+        }
+
+        var path = CredentialsPath;
+        if (ReadCredentials(path) is { } current && current.ExpiresAt - DateTimeOffset.UtcNow > RefreshMargin)
+        {
+            return current.Token;
+        }
+
+        var empty = Path.Combine(Path.GetTempPath(), "custos-claude-refresh-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(empty);
+        try
+        {
+            await ProcessRunner.RunAsync("claude", ["-p", "--model", "claude-haiku-5-5", "--setting-sources", "user", "--no-session-persistence", "--tools", string.Empty, "Reply with OK"], null, empty, null, TimeSpan.FromMinutes(3), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            Directory.Delete(empty, recursive: true);
+        }
+
+        return ReadCredentials(path) is { } refreshed && refreshed.ExpiresAt > DateTimeOffset.UtcNow
+            ? refreshed.Token
+            : throw new CustosException($"Claude のログインのトークンを更新できません（{path}）。ホストで claude を起動してログインし直してください");
+    }
+
+    /// <summary>起動のコマンドライン（記録と確認のために、文字列としても返す）。指示（プロンプト）は含めず、標準入力で渡す。</summary>
+    public static IReadOnlyList<string> Arguments(string container, ClaudeAuth auth, string? model, string systemPrompt, IReadOnlyList<string> tools, double? maxBudgetUsd, string? jsonSchema)
+    {
+        ArgumentNullException.ThrowIfNull(tools);
         var args = new List<string>
         {
-            "exec", "-i", "-e", "ANTHROPIC_API_KEY", "-e", "HTTPS_PROXY=http://egress:3128", "-e", "HTTP_PROXY=http://egress:3128", "-e", "NO_PROXY=localhost,127.0.0.1,edge",
+            "exec", "-i", "-e", auth == ClaudeAuth.OAuth ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY",
+            "-e", "HTTPS_PROXY=http://egress:3128", "-e", "HTTP_PROXY=http://egress:3128", "-e", "NO_PROXY=localhost,127.0.0.1,edge",
+            "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
             "-w", "/workspace", container,
-            "claude", "-p", "--bare", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
-            "--permission-mode", "bypassPermissions",
-            "--append-system-prompt", systemPrompt,
+            "claude", "-p",
         };
+        args.AddRange(auth == ClaudeAuth.OAuth ? ["--setting-sources", "user"] : ["--bare"]);
+        args.AddRange(["--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "bypassPermissions", "--append-system-prompt", systemPrompt]);
+
+        // 使えるツールそのものを絞る（--allowedTools は許可を省くだけで、ほかのツールも使える）。空ならツールなし
+        args.Add("--tools");
+        args.Add(string.Join(",", tools));
+        if (tools.Count > 0)
+        {
+            args.Add("--allowedTools");
+            args.Add(string.Join(",", tools));
+        }
+
         if (model != null)
         {
             args.Add("--model");
             args.Add(model);
-        }
-
-        if (allowedTools.Count > 0)
-        {
-            args.Add("--allowedTools");
-            args.Add(string.Join(",", allowedTools));
         }
 
         if (maxBudgetUsd is { } budget)
@@ -77,8 +175,22 @@ public sealed class ClaudeCodeLauncher
             args.Add(jsonSchema);
         }
 
-        args.Add(prompt);
         return args;
+    }
+
+    /// <summary>
+    /// 作業ディレクトリ（サンドボックスの /workspace）に、アプリのリポジトリにない CLAUDE.md・CLAUDE.local.md・.claude の中身があれば、その相対パス。
+    /// 前の役（修正役など）が置いた指示を、次の役が読まないように消す（ログインで起動するときは --bare が使えず、CLAUDE.md を読むため）。
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> PlantedInstructionsAsync(string workspace, CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(Path.Combine(workspace, ".git")))
+        {
+            return [];
+        }
+
+        var listed = await ProcessRunner.RunAsync("git", ["-C", workspace, "ls-files", "-z", "--others", "--", ":(glob)**/CLAUDE.md", ":(glob)**/CLAUDE.local.md", ":(glob)**/.claude/**"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
+        return listed.StandardOutput.Split(['\0', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
     /// <summary>実行する。transcriptPath に出力を残す。</summary>
@@ -90,14 +202,36 @@ public sealed class ClaudeCodeLauncher
         }
 
         var container = Lab.Containers.Sandbox(_lab.Project);
-        var args = Arguments(container, model, systemPrompt, allowedTools, _lab.Config.Agents?.MaxBudgetUsdPerRun, jsonSchema, prompt);
+        var egress = await _lab.Docker.InspectAsync(Lab.Containers.Egress(_lab.Project), cancellationToken).ConfigureAwait(false);
+        if (egress?["State"]?["Running"]?.GetValue<bool>() != true)
+        {
+            return new AgentRunResult(false, "出口のプロキシが動いていません（custos up --egress で起動してください。モデルの API に届かない）", null, null, new TrialCost(0, 0, null, null), null);
+        }
+
+        var auth = Auth;
+        var environment = new Dictionary<string, string?>(_lab.Docker.Environment, StringComparer.Ordinal);
+        if (auth == ClaudeAuth.OAuth)
+        {
+            environment["CLAUDE_CODE_OAUTH_TOKEN"] = await OAuthTokenAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        // 役の間で指示や記憶を渡さない：コンテナの利用者の設定・記憶を消し、作業ディレクトリに置かれた指示を消す
+        await _lab.Docker.RunAsync(["exec", container, "sh", "-c", "rm -rf \"$HOME/.claude\" \"$HOME/.claude.json\""], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+        var planted = await PlantedInstructionsAsync(_lab.Workspace.SandboxWorkspaceDir, cancellationToken).ConfigureAwait(false);
+        foreach (var file in planted)
+        {
+            File.Delete(Path.Combine(_lab.Workspace.SandboxWorkspaceDir, file));
+        }
+
+        var args = Arguments(container, auth, model, systemPrompt, allowedTools, _lab.Config.Agents?.MaxBudgetUsdPerRun, jsonSchema);
         var watch = Stopwatch.StartNew();
-        var result = await _lab.Docker.RunAsync(args, TimeSpan.FromMinutes(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+        var result = await ProcessRunner.RunAsync(Docker.DockerCli.Executable, args, environment, null, prompt, TimeSpan.FromMinutes(30), cancellationToken).ConfigureAwait(false);
         Directory.CreateDirectory(Path.GetDirectoryName(transcriptPath) ?? ".");
-        await File.WriteAllTextAsync(transcriptPath, $"# role: {role}\n# model: {model}\n# exit: {result.ExitCode}\n{result.StandardOutput}\n# stderr\n{result.StandardError}", cancellationToken).ConfigureAwait(false);
+        var removed = planted.Count > 0 ? $"# removed planted instructions: {string.Join(", ", planted)}\n" : string.Empty;
+        await File.WriteAllTextAsync(transcriptPath, $"# role: {role}\n# model: {model}\n# auth: {auth}\n{removed}# exit: {result.ExitCode}\n{result.StandardOutput}\n# stderr\n{result.StandardError}", cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded)
         {
-            return new AgentRunResult(false, $"エージェントが失敗しました（終了コード {result.ExitCode}）：{Tail(result.StandardError)}", null, null, new TrialCost(0, watch.Elapsed.TotalSeconds, null, null), transcriptPath);
+            return new AgentRunResult(false, $"エージェントが失敗しました（終了コード {result.ExitCode}）：{Tail(result.StandardError.Length > 0 ? result.StandardError : result.StandardOutput)}", null, null, new TrialCost(0, watch.Elapsed.TotalSeconds, null, null), transcriptPath);
         }
 
         var output = JsonNode.Parse(result.StandardOutput) as JsonObject ?? [];
@@ -167,6 +301,23 @@ public static class RolePrompts
         - 渡すのは、再現手順と証拠だけです。判定の仕組みや検証の設定は見せません。
         - 検証中かどうかを見分けて振る舞いを変えるコード（ヘッダー、ユーザーエージェント、ホスト名、環境変数での分岐）は書かないでください。
         - 直したら、変更の要約を notes に書いてください。コミットはしないでください（フレームワークが種類を付けてコミットします）。
+        """;
+
+    /// <summary>検証役（結論を伏せた判定し直し。第21章）。ツールは使わせない。</summary>
+    public const string Verifier = """
+        あなたは抜き取り検証の検証役です。渡されたゲームのルールと、サーバーとクライアントの通信の記録だけを見て、アプリに不具合があるかを判定します。
+        - 探索役の結論や、判定の仕組みの結果は渡しません。記録に書かれた事実だけで判断してください。
+        - 不具合の例：ルールに反する進み方（効果、手番、勝敗、札の枚数）、相手の手札など見えてはいけない情報の送信、提示していない選択肢の受理、対局が進まない、サーバーの誤り。
+        - 記録の行は「seq 時刻 接続 向き イベント 引数」です。記録の一部が省略されていることがあります。見えている範囲で判断し、根拠が足りなければ unknown にしてください。
+        - reason には、根拠になった記録の seq と内容を具体的に書いてください。
+        """;
+
+    /// <summary>検証役の答えの JSON スキーマ。</summary>
+    public const string VerdictSchema = """
+        {"type":"object","required":["verdict","reason"],"properties":{
+          "verdict":{"type":"string","enum":["bug","no_bug","unknown"]},
+          "reason":{"type":"string"},
+          "seqs":{"type":"array","items":{"type":"integer"}}}}
         """;
 
     /// <summary>探索のレポートの JSON スキーマ（第12.4節）。</summary>
