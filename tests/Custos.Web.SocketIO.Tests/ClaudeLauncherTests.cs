@@ -169,8 +169,8 @@ public sealed class ClaudeLauncherTests : IDisposable
     {
         Assert.Contains(RolePrompts.UsersRule, RolePrompts.Explorer("http://edge"), StringComparison.Ordinal);
         Assert.Contains(RolePrompts.UsersRule, RolePrompts.Attacker("http://edge"), StringComparison.Ordinal);
-        var schema = JsonNode.Parse(RolePrompts.ReportSchema)!;
-        Assert.Contains("users", schema["required"]!.AsArray().Select(n => n!.GetValue<string>()));
+        var required = JsonNode.Parse(RolePrompts.ReportSchema)?["required"] as JsonArray ?? [];
+        Assert.Contains("users", required.Select(n => n?.GetValue<string>()));
     }
 
     private static Custos.SocketIO.Wire.RecordEntry Sent(long seq, string sid, string name, string args) => new()
