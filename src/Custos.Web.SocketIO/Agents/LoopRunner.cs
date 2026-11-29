@@ -371,6 +371,12 @@ public sealed class LoopRunner
             ledger = LedgerStore.Apply(ledger, withBugs);
             LedgerStore.Save(_lab.Workspace, ledger);
 
+            // 登録簿の ID をレポートのファイルにも書く（custos fix と抜き取りが、不具合からレポートを引けるように。以前は書く前のレポートだけが残った）
+            foreach (var (report, _) in withBugs.Where(w => w.Item1.BugIds.Count > 0))
+            {
+                _run.WriteJson($"trials/{report.TrialId}/report.json", report);
+            }
+
             // 段階1の機械判定（ボットの対局）
             var (_, machine, _) = await new BotPlayRunner(_lab, _run, _log).RunAsync(1, iteration, true, cancellationToken).ConfigureAwait(false);
             var machineRegistered = register(machine, $"custos-bot@{FrameworkInfo.Version}");
@@ -449,6 +455,77 @@ public sealed class LoopRunner
         }
 
         return text.Length == 0 ? $"登録簿の {bugId}（症状の記録が見つからない）" : text.ToString();
+    }
+
+    /// <summary>
+    /// 登録簿の不具合を見つけた探索のレポートを探す。まず bug_ids にその ID があるもの。なければ（以前のループはレポートのファイルに ID を書いていなかった）、
+    /// 題名「探索で見つかった不具合（確認対象）：…」の確認対象が同じで、結果が bug のレポートのうち、見つかった時刻の前に始まった最後の実行のもの。
+    /// runs は results/runs の実行のディレクトリ。
+    /// </summary>
+    public static TrialReport? FindReportForBug(string runsDir, string bugId, string? title, DateTimeOffset foundAt)
+    {
+        if (!Directory.Exists(runsDir))
+        {
+            return null;
+        }
+
+        var runs = Directory.GetDirectories(runsDir).OrderDescending(StringComparer.Ordinal).ToList();
+        var target = title == null ? null : System.Text.RegularExpressions.Regex.Match(title, "^探索で見つかった不具合（(?<target>[^）]+)）") is { Success: true } m ? m.Groups["target"].Value : null;
+        TrialReport? byTarget = null;
+        foreach (var run in runs)
+        {
+            var trials = Path.Combine(run, "trials");
+            if (!Directory.Exists(trials))
+            {
+                continue;
+            }
+
+            var started = StartedAt(run);
+            foreach (var file in Directory.GetFiles(trials, "report.json", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+            {
+                TrialReport? report;
+                try
+                {
+                    report = System.Text.Json.JsonSerializer.Deserialize<TrialReport>(File.ReadAllText(file), Json.Options);
+                }
+                catch (System.Text.Json.JsonException)
+                {
+                    continue;
+                }
+
+                if (report == null)
+                {
+                    continue;
+                }
+
+                if (report.BugIds.Contains(bugId, StringComparer.Ordinal))
+                {
+                    return report;
+                }
+
+                if (byTarget == null && target != null && report.TargetId == target && report.Result == "bug" && started is { } at && at <= foundAt)
+                {
+                    byTarget = report;
+                }
+            }
+        }
+
+        return byTarget;
+    }
+
+    private static DateTimeOffset? StartedAt(string runDir)
+    {
+        var path = Path.Combine(runDir, "run.json");
+        try
+        {
+            return File.Exists(path) && JsonNode.Parse(File.ReadAllText(path))?["started_at"]?.GetValue<string>() is { } text
+                ? DateTimeOffset.Parse(text, CultureInfo.InvariantCulture)
+                : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
     }
 
     private static int SeverityRank(string severity) => severity switch
