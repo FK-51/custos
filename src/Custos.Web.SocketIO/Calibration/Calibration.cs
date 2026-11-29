@@ -21,7 +21,7 @@ namespace Custos.Web.SocketIO.Calibration;
 public sealed record SeedDefinition(string Id, string Kind, string Description, string PatchPath, string ConfirmPath, bool Crash, string? Origin);
 
 /// <summary>品質チェックの結果（第19.5節）と層（第19.11節）。</summary>
-public sealed record SeedCheckResult(string Id, bool Applies, bool Effective, bool Trivial, string Reach, string Visibility, string Detail)
+public sealed record SeedCheckResult(string Id, bool Applies, bool Effective, bool Trivial, string Reach, string Visibility, string Detail, long? RngSeed = null)
 {
     /// <summary>層（到達の難しさ × 目立ち度）。</summary>
     public string Layer => $"{Reach}{Visibility}";
@@ -159,9 +159,15 @@ public static class SeedStore
 /// 3. 層：目立ち度は、機械判定が反応する（V1）／手のログや送信された状態が変わる（V2）／見た目だけ（V3）。
 ///    到達の難しさは、確認用シナリオの手順数で代用する（R1：3以内、R2：4〜10、R3：11以上）
 /// テスト用ビルド（シードの固定）で実行する。
+/// 乱数のシード（山札の順序）は、確認用シナリオごとに決まった数通り（decks）を順に試し、パッチの効き目が出た最初のものを使う。
+/// 以前は1通り（20261126）だけで、どの確認用シナリオも同じ山札で対局したため、その山札で出ない札の状況の校正用バグは
+/// 「効いていない」になった（2026-11-29：AI のシード作成役の 9 件のうち 6 件。ボットの方針やシードを変えても山札は変わらない）。
 /// </summary>
 public sealed class SeedChecker
 {
+    /// <summary>最初に試す乱数のシード（以前の唯一の値）。2通り目からは 1 ずつ足す。</summary>
+    public const long BaseRngSeed = 20261126;
+
     private readonly Lab.Lab _lab;
     private readonly Run _run;
     private readonly Action<string> _log;
@@ -174,18 +180,29 @@ public sealed class SeedChecker
         _log = log;
     }
 
-    /// <summary>確かめる。</summary>
-    public async Task<IReadOnlyList<SeedCheckResult>> CheckAsync(IReadOnlyList<SeedDefinition> seeds, CancellationToken cancellationToken)
+    /// <summary>試す乱数のシード（山札の順序）。decks 通り。</summary>
+    public static IReadOnlyList<long> RngSeeds(int decks) => Enumerable.Range(0, Math.Max(1, decks)).Select(i => BaseRngSeed + i).ToList();
+
+    /// <summary>証拠のファイルの名前の後ろ（1通り目は以前と同じ名前）。</summary>
+    private static string DeckSuffix(long rng) => rng == BaseRngSeed ? string.Empty : "-r" + (rng - BaseRngSeed).ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>確かめる。decks は試す山札の数（乱数のシードの数）。</summary>
+    public async Task<IReadOnlyList<SeedCheckResult>> CheckAsync(IReadOnlyList<SeedDefinition> seeds, CancellationToken cancellationToken, int decks = 3)
     {
         ArgumentNullException.ThrowIfNull(seeds);
         var results = new List<SeedCheckResult>();
+        var rngSeeds = RngSeeds(decks);
+        var egress = await Lab.EgressCheck.RunningAsync(_lab, cancellationToken).ConfigureAwait(false);
 
-        // パッチなし（基準）の結果を、確認用シナリオごとに2回取る（再現するかを確かめる）
-        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, false), cancellationToken).ConfigureAwait(false);
-        var baseline = new Dictionary<string, (Outcome First, Outcome Second)>(StringComparer.Ordinal);
+        // パッチなし（基準）の結果を、確認用シナリオと山札ごとに2回取る（再現するかを確かめる）
+        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress), cancellationToken).ConfigureAwait(false);
+        var baseline = new Dictionary<(string Seed, long Rng), (Outcome First, Outcome Second)>();
         foreach (var seed in seeds)
         {
-            baseline[seed.Id] = (await RunConfirmAsync(seed, "base-1", cancellationToken).ConfigureAwait(false), await RunConfirmAsync(seed, "base-2", cancellationToken).ConfigureAwait(false));
+            foreach (var rng in rngSeeds)
+            {
+                baseline[(seed.Id, rng)] = (await RunConfirmAsync(seed, "base-1" + DeckSuffix(rng), rng, cancellationToken).ConfigureAwait(false), await RunConfirmAsync(seed, "base-2" + DeckSuffix(rng), rng, cancellationToken).ConfigureAwait(false));
+            }
         }
 
         foreach (var seed in seeds)
@@ -204,7 +221,7 @@ public sealed class SeedChecker
 
             try
             {
-                await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, false, clone), cancellationToken).ConfigureAwait(false);
+                await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress, clone), cancellationToken).ConfigureAwait(false);
             }
             catch (CustosException e)
             {
@@ -221,33 +238,28 @@ public sealed class SeedChecker
             var idle = await JudgeRunner.RunAsync(new JudgeContext(_lab, _run, idleBaseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
             var trivial = idle.SelectMany(r => r.Findings).Any(f => f.Stage == 1 && f.Category != "coverage");
 
-            var patched = await RunConfirmAsync(seed, "patched", cancellationToken).ConfigureAwait(false);
-            var (basis, again) = baseline[seed.Id];
-            var newFindings = patched.Findings.Except(basis.Findings.Concat(again.Findings), StringComparer.Ordinal).ToList();
+            // 山札を順に試し、効き目が出た最初のものを使う。どれでも出なければ、1通り目の結果を残す
+            SeedCheckResult? first = null;
+            SeedCheckResult? chosen = null;
+            foreach (var rng in rngSeeds)
+            {
+                var patched = await RunConfirmAsync(seed, "patched" + DeckSuffix(rng), rng, cancellationToken).ConfigureAwait(false);
+                var result = Judge(seed.Id, patched, baseline[(seed.Id, rng)], trivial, rng, rngSeeds.Count);
+                first ??= result;
+                if (result.Effective)
+                {
+                    chosen = result;
+                    break;
+                }
+            }
 
-            // 状態と画面の比較は、パッチなしの2回が一致するとき（確認用シナリオが決定的なとき）だけ根拠にする。
-            // 一致しなければ、パッチと関係なく毎回変わるので、「変化あり」が効き目の証拠にならない
-            var stateReproducible = basis.StateHash == again.StateHash && basis.ScenarioOk == again.ScenarioOk;
-            var sentReproducible = basis.SentHash == again.SentHash;
-            var screenReproducible = basis.ScreenHash == again.ScreenHash;
-            var stateChanged = stateReproducible && (patched.StateHash != basis.StateHash || patched.ScenarioOk != basis.ScenarioOk);
-            var sentChanged = sentReproducible && patched.SentHash != basis.SentHash;
-            var screenChanged = screenReproducible && patched.ScreenHash != basis.ScreenHash;
-
-            // V2：状態（スキーマのキー）か、送信された状態が変わる（第19.11節）
-            var visibility = newFindings.Count > 0 ? "V1" : stateChanged || sentChanged ? "V2" : screenChanged ? "V3" : "-";
-            var effective = visibility != "-";
-            var reach = patched.Steps <= 3 ? "R1" : patched.Steps <= 10 ? "R2" : "R3";
-            const string NotComparable = "比べられない（パッチなしの2回で一致しない。確認用シナリオを決定的にする：ボットに think_ms を付けるなど）";
-            var state = !stateReproducible ? NotComparable : stateChanged ? "変化あり" : "同じ";
-            var sentText = !sentReproducible ? NotComparable : sentChanged ? "変化あり" : "同じ";
-            var detail = $"確認用シナリオ：パッチあり {(patched.ScenarioOk ? "成功" : "失敗")}／なし {(basis.ScenarioOk ? "成功" : "失敗")}。新しい機械判定 {newFindings.Count} 件{(newFindings.Count > 0 ? "（" + newFindings[0] + "）" : string.Empty)}。状態 {state}。送信された状態 {sentText}";
-            results.Add(new SeedCheckResult(seed.Id, true, effective, trivial, reach, visibility, detail));
-            _log($"{seed.Id}：効いている {effective}、自明 {trivial}、層 {reach}{visibility}");
+            var picked = chosen ?? first ?? throw new InvalidOperationException("山札が1つもない");
+            results.Add(picked);
+            _log($"{seed.Id}：効いている {picked.Effective}、自明 {picked.Trivial}、層 {picked.Layer}{(picked.Effective && picked.RngSeed != BaseRngSeed ? $"（山札 {picked.RngSeed}）" : string.Empty)}");
         }
 
         // 元のビルドに戻し、校正用ビルドのイメージを消す（校正用バグ1件につき約 1.6GB 増えていた）
-        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, false), cancellationToken).ConfigureAwait(false);
+        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress), cancellationToken).ConfigureAwait(false);
         var removed = await ImageBuilder.RemoveCalibrationImagesAsync(_lab.Docker, cancellationToken).ConfigureAwait(false);
         _log($"校正用ビルドのイメージを {removed} 個消しました");
         _run.WriteJson("seeds-check.json", results);
@@ -256,14 +268,41 @@ public sealed class SeedChecker
 
     private sealed record Outcome(bool ScenarioOk, int Steps, string StateHash, string ScreenHash, IReadOnlyList<string> Findings, string SentHash);
 
-    private async Task<Outcome> RunConfirmAsync(SeedDefinition seed, string label, CancellationToken cancellationToken)
+    /// <summary>1つの山札での判定：パッチありとなし（2回）を比べる。</summary>
+    private static SeedCheckResult Judge(string id, Outcome patched, (Outcome First, Outcome Second) basis, bool trivial, long rng, int decks)
+    {
+        var (first, again) = basis;
+        var newFindings = patched.Findings.Except(first.Findings.Concat(again.Findings), StringComparer.Ordinal).ToList();
+
+        // 状態と画面の比較は、パッチなしの2回が一致するとき（確認用シナリオが決定的なとき）だけ根拠にする。
+        // 一致しなければ、パッチと関係なく毎回変わるので、「変化あり」が効き目の証拠にならない
+        var stateReproducible = first.StateHash == again.StateHash && first.ScenarioOk == again.ScenarioOk;
+        var sentReproducible = first.SentHash == again.SentHash;
+        var screenReproducible = first.ScreenHash == again.ScreenHash;
+        var stateChanged = stateReproducible && (patched.StateHash != first.StateHash || patched.ScenarioOk != first.ScenarioOk);
+        var sentChanged = sentReproducible && patched.SentHash != first.SentHash;
+        var screenChanged = screenReproducible && patched.ScreenHash != first.ScreenHash;
+
+        // V2：状態（スキーマのキー）か、送信された状態が変わる（第19.11節）
+        var visibility = newFindings.Count > 0 ? "V1" : stateChanged || sentChanged ? "V2" : screenChanged ? "V3" : "-";
+        var effective = visibility != "-";
+        var reach = patched.Steps <= 3 ? "R1" : patched.Steps <= 10 ? "R2" : "R3";
+        const string NotComparable = "比べられない（パッチなしの2回で一致しない。確認用シナリオを決定的にする：ボットに think_ms を付けるなど）";
+        var state = !stateReproducible ? NotComparable : stateChanged ? "変化あり" : "同じ";
+        var sentText = !sentReproducible ? NotComparable : sentChanged ? "変化あり" : "同じ";
+        var deck = decks <= 1 ? string.Empty : effective ? $"山札（乱数のシード {rng.ToString(CultureInfo.InvariantCulture)}）で。" : $"山札 {decks.ToString(CultureInfo.InvariantCulture)} 通りのどれでも効き目なし（以下は1通り目）。";
+        var detail = $"{deck}確認用シナリオ：パッチあり {(patched.ScenarioOk ? "成功" : "失敗")}／なし {(first.ScenarioOk ? "成功" : "失敗")}。新しい機械判定 {newFindings.Count} 件{(newFindings.Count > 0 ? "（" + newFindings[0] + "）" : string.Empty)}。状態 {state}。送信された状態 {sentText}";
+        return new SeedCheckResult(id, true, effective, trivial, reach, visibility, detail, rng);
+    }
+
+    private async Task<Outcome> RunConfirmAsync(SeedDefinition seed, string label, long rngSeed, CancellationToken cancellationToken)
     {
         // 決定性の測定と同じ読み方（シードと時計の固定、この回の通信の記録だけ、{run} の固定）で状態を読む。
         // 以前は時計も {run} も固定せず、socket の値に検証環境の起動からの通信をすべて混ぜていたので、同じビルドでも毎回ハッシュが変わっていた
         // （実際に食い違ったのは、利用者の名前「bob-<乱数>」だった）
         var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
         // {run}（利用者の名前などに使う）は、ScenarioRunner の既定では毎回の乱数なので、決定性の測定と同じく固定する
-        var once = await new Determinism.DeterminismRunner(_lab, _run).RunOnceAsync(Scenario.Load(seed.ConfirmPath), 20261126, cancellationToken, new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["run"] = JsonValue.Create("seed") }).ConfigureAwait(false);
+        var once = await new Determinism.DeterminismRunner(_lab, _run).RunOnceAsync(Scenario.Load(seed.ConfirmPath), rngSeed, cancellationToken, new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["run"] = JsonValue.Create("seed") }).ConfigureAwait(false);
         var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = judges.SelectMany(r => r.Findings).Where(f => f.Stage == 1 && f.Category != "coverage").Select(f => $"{f.Judge}:{f.Rule}").Distinct(StringComparer.Ordinal).ToList();
         var normalized = Determinism.DeterminismRunner.Normalize(once.State, _lab.Config.State.Determinism, once.ConnectionOrder);
@@ -323,7 +362,9 @@ public sealed class Calibrator
         ArgumentNullException.ThrowIfNull(explore);
 
         // 基準（パッチなし）での探索の結果。証拠の場所も残す（検証役の感度の測定で、パッチなしでも出る所見を除くため。第21.2節）
-        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, false), cancellationToken).ConfigureAwait(false);
+        // 出口のプロキシは始めたときと同じ（AI の探索役で校正するときと、校正の後の AI の役のため）
+        var egress = await Lab.EgressCheck.RunningAsync(_lab, cancellationToken).ConfigureAwait(false);
+        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress), cancellationToken).ConfigureAwait(false);
         var baseFrom = _lab.Records.Activity().LastSeq;
         var baseFindings = (await explore(cancellationToken).ConfigureAwait(false)).Select(f => f.Fingerprint).ToHashSet(StringComparer.Ordinal);
         _run.WriteJson("calibration/base.json", new JsonObject
@@ -336,7 +377,7 @@ public sealed class Calibrator
         foreach (var seed in seeds)
         {
             var clone = await SeedStore.PrepareCloneAsync(_lab.Workspace, [seed], "calib-" + seed.Id, cancellationToken).ConfigureAwait(false);
-            await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, false, clone), cancellationToken).ConfigureAwait(false);
+            await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress, clone), cancellationToken).ConfigureAwait(false);
             var evidenceFrom = _lab.Records.Activity().LastSeq;
             var found = await explore(cancellationToken).ConfigureAwait(false);
             var onlyPatched = found.Where(f => !baseFindings.Contains(f.Fingerprint) && f.Category != "coverage").ToList();
@@ -357,7 +398,7 @@ public sealed class Calibrator
             _log($"校正 {seed.Id}：{(onlyPatched.Count > 0 ? "見つかった" : "見つからなかった")}");
         }
 
-        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, false), cancellationToken).ConfigureAwait(false);
+        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress), cancellationToken).ConfigureAwait(false);
         var removedImages = await ImageBuilder.RemoveCalibrationImagesAsync(_lab.Docker, cancellationToken).ConfigureAwait(false);
         _log($"校正用ビルドのイメージを {removedImages} 個消しました");
 

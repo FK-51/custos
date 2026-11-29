@@ -28,7 +28,7 @@ public static class CalibrationCommands
         ArgumentNullException.ThrowIfNull(args);
         var seeds = Select(context, args.Get("seeds"));
         var run = context.Results.Begin("seeds-check", context.Config.Hash, context.Config.FileHashes);
-        var results = await new SeedChecker(context.Lab, run, CliContext.Log).CheckAsync(seeds, cancellationToken).ConfigureAwait(false);
+        var results = await new SeedChecker(context.Lab, run, CliContext.Log).CheckAsync(seeds, cancellationToken, (int)args.Number("decks", 3)).ConfigureAwait(false);
         var text = new StringBuilder();
         text.AppendLine("| 校正用バグ | 種類 | パッチ | 効いている | 自明すぎる | 層 | 詳細 |");
         text.AppendLine("|---|---|---|---|---|---|---|");
