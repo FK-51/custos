@@ -66,7 +66,8 @@ public static class CommandTable
         new("verifier measure", "verifier measure [--calibration <ID>] [--agent scripted|claude-code]", "検証役の感度を測る（校正の証拠を結論を伏せて判定させる）", CalibrationCommands.VerifierMeasureAsync),
         new("calibrate", "calibrate [--seeds <ID,...>] [--phases|--stage1] [--agent scripted|claude-code]", "校正を実行する（検出率の測定）", CalibrationCommands.CalibrateAsync),
         new("canary", "canary [--count 3]", "毎ループのカナリア", CalibrationCommands.CanaryAsync),
-        new("sample", "sample [--n N]", "抜き取り検証（ブラインド判定と誤り率の上限）", CalibrationCommands.SampleAsync),
+        new("sample", "sample [--n N] [--agent scripted|claude-code]", "抜き取り検証（ブラインド判定、食い違いの仲裁、誤り率の上限）", CalibrationCommands.SampleAsync),
+        new("sample resolve", "sample resolve --report <試行ID> --decision error|not_error --reason <理由> [--sample <ID>]", "抜き取りの食い違いを人間が決める（第21.5節の4）", CalibrationCommands.SampleResolveAsync),
         new("maturity", "maturity", "成熟度のレベルと個別の数値", CalibrationCommands.MaturityAsync),
         new("release", "release", "リリース判定", CalibrationCommands.ReleaseAsync),
 
