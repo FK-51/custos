@@ -82,7 +82,7 @@ public enum PerformanceState
 /// <param name="RequiredMaturity">必要な成熟度。</param>
 /// <param name="Criticality">アプリの重要度。</param>
 /// <param name="CriticalMachineChecksPassed">致命的な項目が、機械判定ですべて合格しているか（第26.9節）。</param>
-/// <param name="CanaryDetectionRate">累積したカナリアの検出率（運用していなければ null）。</param>
+/// <param name="CanaryDetectionRate">カナリアの直近の実行の検出率（運用していなければ null）。</param>
 /// <param name="CanaryThreshold">カナリアの検出率の閾値。</param>
 /// <param name="Findings">未解決の発見。</param>
 /// <param name="Categories">種類ごとの誤り率の上限と目標。</param>

@@ -28,7 +28,7 @@ public static class CalibrationCommands
         ArgumentNullException.ThrowIfNull(args);
         var seeds = Select(context, args.Get("seeds"));
         var run = context.Results.Begin("seeds-check", context.Config.Hash, context.Config.FileHashes);
-        var results = await new SeedChecker(context.Lab, run, CliContext.Log).CheckAsync(seeds, cancellationToken).ConfigureAwait(false);
+        var results = await new SeedChecker(context.Lab, run, CliContext.Log).CheckAsync(seeds, cancellationToken, (int)args.Number("decks", 3)).ConfigureAwait(false);
         var text = new StringBuilder();
         text.AppendLine("| 校正用バグ | 種類 | パッチ | 効いている | 自明すぎる | 層 | 詳細 |");
         text.AppendLine("|---|---|---|---|---|---|---|");
@@ -39,12 +39,88 @@ public static class CalibrationCommands
         }
 
         run.WriteText("seeds-check.md", text.ToString());
-        var summary = Path.Combine(context.Workspace.DataDir, "calibration", "seeds-check.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(summary) ?? context.Workspace.DataDir);
-        await File.WriteAllTextAsync(summary, Json.Serialize(results), cancellationToken).ConfigureAwait(false);
+        SeedStore.SaveChecks(SeedStore.ChecksPath(context.Workspace), results);
         run.Seal(results.All(r => r.Usable) ? "passed" : "failed");
         CliContext.Out(text.ToString());
         return results.All(r => r.Usable) ? 0 : 1;
+    }
+
+    /// <summary>
+    /// custos seeds author [--agent scripted|claude-code] [--count N] [--seed S] [--paths p1,p2]：シード作成役（第19.8節）。
+    /// 作った下書きを確かめ（アプリの HEAD に当たる、目印がない、書式どおり）、使えるものを次の ID で seeds/ に置く。
+    /// 効いているか、自明すぎないか、層は、この後の custos seeds check で決める。
+    /// </summary>
+    public static async Task<int> SeedsAuthorAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(args);
+        var agent = args.Get("agent") ?? "scripted";
+        var count = (int)args.Number("count", 10);
+        var run = context.Results.Begin("seeds-author", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["agent"] = agent });
+        IReadOnlyList<SeedDraft> drafts = agent == "claude-code"
+            ? await new ClaudeSeedAuthor(context.Lab, run).RunAsync(count, context.Config.Agents?.Roles.GetValueOrDefault("seed_author")?.Model, cancellationToken).ConfigureAwait(false)
+            : await MutationSeedAuthor.GenerateAsync(context.Workspace, context.Workspace.AppRepo, count, (int)args.Number("seed", 1), (args.Get("paths") ?? string.Empty).Split(',', StringSplitOptions.TrimEntries), cancellationToken).ConfigureAwait(false);
+        var checks = await SeedAuthoring.CheckAsync(context.Workspace.AppRepo, drafts, cancellationToken).ConfigureAwait(false);
+        var ids = SeedAuthoring.Save(context.Workspace, checks.Where(c => c.Ok).Select(c => c.Draft));
+        var text = new StringBuilder();
+        text.AppendLine(CultureInfo.InvariantCulture, $"シード作成役（{agent}）：下書き {drafts.Count} 件、使える {ids.Count} 件を seeds/ に置いた（{string.Join(", ", ids)}）。次に custos seeds check --seeds {string.Join(",", ids)} で品質を確かめる");
+        text.AppendLine();
+        text.AppendLine("| 結果 | 種類 | 説明・理由 |");
+        text.AppendLine("|---|---|---|");
+        var saved = 0;
+        foreach (var check in checks)
+        {
+            var label = check.Ok ? ids[saved++] : "外した";
+            text.AppendLine(CultureInfo.InvariantCulture, $"| {label} | {check.Draft.Kind} | {(check.Ok ? check.Draft.Description : check.Detail).Replace("|", "\\|", StringComparison.Ordinal)} |");
+        }
+
+        run.WriteText("seeds-author.md", text.ToString());
+        run.WriteJson("seeds-author.json", checks.Select(c => new { c.Draft.Kind, c.Draft.Description, c.Ok, c.Detail }).ToList());
+        run.Seal(ids.Count > 0 ? "passed" : "failed");
+        CliContext.Out(text.ToString());
+        return ids.Count > 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// custos verifier measure [--calibration &lt;ID&gt;] [--agent scripted|claude-code]：検証役の感度の測定（第21.2節）。
+    /// 校正（省くと最新の calibrate）の各校正用バグの証拠を、結論を伏せて検証役に判定させる。結果は data/calibration/verifier.jsonl に累積し、
+    /// 抜き取り検証（sample）と成熟度が使う。
+    /// </summary>
+    public static async Task<int> VerifierMeasureAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(args);
+        var runs = Path.Combine(context.Workspace.ResultsDir, "runs");
+        var calibration = (args.Get("calibration") is { } id
+                ? Directory.GetDirectories(runs, id + "*").FirstOrDefault()
+                : Directory.GetDirectories(runs, "*-calibrate").Where(d => Directory.Exists(Path.Combine(d, "calibration"))).OrderDescending(StringComparer.Ordinal).FirstOrDefault())
+            ?? throw new CustosException("校正の結果がありません（custos calibrate を先に実行してください）");
+        var agent = args.Get("agent") ?? "scripted";
+        var run = context.Results.Begin("verifier-measure", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["agent"] = agent, ["calibration"] = Path.GetFileName(calibration) });
+        var measurement = await VerifierSensitivity.MeasureAsync(context.Lab, run, calibration, agent, CliContext.Log, cancellationToken).ConfigureAwait(false);
+        run.WriteJson("verifier.json", measurement);
+        var cumulative = VerifierSensitivity.Cumulative(context.Workspace, agent);
+        var text = new StringBuilder();
+        text.AppendLine(CultureInfo.InvariantCulture, $"# 検証役の感度（{Path.GetFileName(calibration)} の証拠）");
+        text.AppendLine();
+        text.AppendLine(VerifierSensitivity.Describe(measurement));
+        text.AppendLine(cumulative is { } c
+            ? string.Create(CultureInfo.InvariantCulture, $"累積（{agent}）：使う感度（95% 信頼区間の下限の低い方）{c.Used:P0}（見落としたもの {c.MissedTotal} 件で {(c.Missed is { } m ? m.ToString("P0", CultureInfo.InvariantCulture) : "-")}、すべて {c.AllTotal} 件で {(c.All is { } a ? a.ToString("P0", CultureInfo.InvariantCulture) : "-")}）。基準 {VerifierSensitivity.Threshold:P0}{(c.Used < VerifierSensitivity.Threshold ? "を下回る：この検証役での抜き取りは当てにならない（人間の担当にする。第21.3節）" : " 以上")}")
+            : "判定できた証拠がない（感度は出せない）");
+        text.AppendLine();
+        text.AppendLine("| 校正用バグ | 探索 | 検証役 | 理由 | 仲裁役 |");
+        text.AppendLine("|---|---|---|---|---|");
+        foreach (var row in measurement.Rows)
+        {
+            var ruling = row["reason_match"] ?? row["ruling"];
+            var arbiter = ruling == null ? "-" : $"{ruling["decision"]}：{Cell(ruling["reason"]?.ToString())}";
+            text.AppendLine(CultureInfo.InvariantCulture, $"| {row["seed"]} | {(row["explore_detected"]?.GetValue<bool>() == true ? "見つかった" : row["explore_detected"] == null ? "-" : "見落とした")} | {row["verdict"]} | {Cell(row["detail"]?.ToString())} | {arbiter} |");
+        }
+
+        run.WriteText("verifier.md", text.ToString());
+        run.Seal(measurement.AllTotal > 0 ? "passed" : "failed");
+        CliContext.Out(text.ToString());
+        return measurement.AllTotal > 0 ? 0 : 1;
     }
 
     /// <summary>custos calibrate：校正を実行する（検出率の測定。第7章）。</summary>
@@ -59,36 +135,79 @@ public static class CalibrationCommands
             throw new CustosException("使っていない校正用バグがありません（使用済みは再利用しない。第19.8節）");
         }
 
-        var checksPath = Path.Combine(context.Workspace.DataDir, "calibration", "seeds-check.json");
-        var checks = File.Exists(checksPath)
-            ? (System.Text.Json.JsonSerializer.Deserialize<List<SeedCheckResult>>(await File.ReadAllTextAsync(checksPath, cancellationToken).ConfigureAwait(false), Json.Options) ?? []).ToDictionary(c => c.Id, StringComparer.Ordinal)
-            : new Dictionary<string, SeedCheckResult>(StringComparer.Ordinal);
+        var checks = SeedStore.LoadChecks(SeedStore.ChecksPath(context.Workspace)).ToDictionary(c => c.Id, StringComparer.Ordinal);
         var run = context.Results.Begin("calibrate", context.Config.Hash, context.Config.FileHashes);
         var lab = context.Lab;
         var games = (int)args.Number("games", 2);
+        var round = 0;
 
         // 探索：段階1の機械判定（ボットの対局と汎用の判定・不変条件、局面の検査）。探索役のループ（--agent）は台帳の対象を割り当てる
         async Task<IReadOnlyList<Finding>> ExploreAsync(CancellationToken token)
         {
             var found = new List<Finding>();
-            found.AddRange((await new BotPlayRunner(lab, run, CliContext.Log).RunAsync(games, 7, true, token).ConfigureAwait(false)).Findings);
-            if (args.Flag("phases"))
+
+            // 探索の手順が失敗しても（校正用バグで準備のシナリオが通らない、など）校正を止めず、失敗を所見として残す。
+            // パッチなし（基準）でも同じ手順が失敗していれば、指紋が同じなので校正用バグの検出には数えない
+            async Task Step(string name, Func<Task<IEnumerable<Finding>>> body)
             {
-                found.AddRange(await new PhaseProber(lab, run, CliContext.Log).RunAsync(token).ConfigureAwait(false));
+                try
+                {
+                    found.AddRange(await body().ConfigureAwait(false));
+                }
+                catch (Exception e) when (e is CustosException or TimeoutException or IOException)
+                {
+                    found.Add(Finding.Create("calibrate", "explore_step_failed", Severity.Medium, 2, "exploration", $"探索の手順「{name}」が失敗した：{e.Message}", null, [], name));
+                }
             }
+
+            await Step("ボットの対局", async () => (await new BotPlayRunner(lab, run, CliContext.Log).RunAsync(games, 7, true, token).ConfigureAwait(false)).Findings).ConfigureAwait(false);
+            var stage1 = args.Flag("stage1");
+            if (stage1)
+            {
+                // 参照モデル（あれば）でボットの対局の手のログを確かめる。局面の検査などがリセットして手のログを消す前に行う
+                await Step("参照モデルとの照合", async () => (await new Custos.Web.SocketIO.Repro.ReferenceHarness(lab, run, CliContext.Log).RunAsync(null, token).ConfigureAwait(false)).Findings).ConfigureAwait(false);
+            }
+
+            if (args.Flag("phases") || stage1)
+            {
+                await Step("局面の検査", async () => await new PhaseProber(lab, run, CliContext.Log).RunAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
+            }
+
+            // --stage1：段階1の機械判定をすべて探索に入れる（custos stage1 と同じ。静的解析はアプリのリポジトリを見るので除く）。
+            // 以前は、ファジングで落ちる入力（クラッシュ系の校正用バグ）を探索しておらず、段階1なら見つかるものを見逃していた
+            if (stage1)
+            {
+                await Step("宣言と実態のずれの検査", async () => await new AuthorityProber(lab, run, CliContext.Log).RunAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
+                await Step("隠し情報となりすましの検査", async () => await new SecurityProber(lab, run, CliContext.Log).RunAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
+                await Step("ファジング", async () => await new EventFuzzer(lab, run, 1, CliContext.Log).RunAsync([], 1, token).ConfigureAwait(false)).ConfigureAwait(false);
+            }
+
             if (args.Get("agent") is "scripted" or "claude-code")
             {
-                var definition = LedgerDefinition.Load(context.Workspace, context.Config);
-                var ledger = LedgerStore.Build(definition, null);
-                IExplorer explorer = args.Get("agent") == "claude-code" ? new ClaudeCodeExplorer(lab, run, "explorer", context.Config.Agents?.Roles.GetValueOrDefault("explorer")?.Model) : new ScriptedExplorer(lab, run, CliContext.Log);
-                foreach (var entry in ledger.Where(e => e.Kind == "card" && e.Situation == "normal").Take((int)args.Number("targets", 3)))
+                await Step("探索役", async () =>
                 {
-                    var report = await explorer.ExploreAsync(entry, "C-" + entry.Target, 11, token).ConfigureAwait(false);
-                    if (report.Result == "bug")
+                    var reports = new List<Finding>();
+                    var definition = LedgerDefinition.Load(context.Workspace, context.Config);
+                    var ledger = LedgerStore.Build(definition, null);
+                    IExplorer explorer = args.Get("agent") == "claude-code" ? new ClaudeCodeExplorer(lab, run, "explorer", context.Config.Agents?.Roles.GetValueOrDefault("explorer")?.Model) : new ScriptedExplorer(lab, run, CliContext.Log);
+
+                    // 探索は基準と校正用バグごとに呼ぶので、試行の ID に回の番号を付ける（同じ実行の中で証拠のファイルがぶつからないように）
+                    round++;
+                    var index = 0;
+                    foreach (var entry in ledger.Where(e => e.Kind == "card" && e.Situation == "normal").Take((int)args.Number("targets", 3)))
                     {
-                        found.Add(Finding.Create("explorer", "report_bug", Severity.High, 3, "exploration", report.Notes, null, [], entry.Id));
+                        // 台帳は1枚のカードに観点（効果の結果、相手の見え方）ごとの項目があり、対象（カードの番号）だけでは一意にならない
+                        index++;
+                        var trialId = string.Create(CultureInfo.InvariantCulture, $"K{round:D2}-{index:D2}");
+                        var report = await explorer.ExploreAsync(entry, trialId, 11, token).ConfigureAwait(false);
+                        if (report.Result == "bug")
+                        {
+                            reports.Add(Finding.Create("explorer", "report_bug", Severity.High, 3, "exploration", report.Notes, null, [], entry.Id));
+                        }
                     }
-                }
+
+                    return reports;
+                }).ConfigureAwait(false);
             }
 
             return found;
@@ -143,17 +262,21 @@ public static class CalibrationCommands
         var run = context.Results.Begin("canary", context.Config.Hash, context.Config.FileHashes);
         var (results, rate) = await new CanaryRunner(context.Lab, run, CliContext.Log).RunAsync((int)args.Number("count", 3), (int)args.Number("seed", DateTime.UtcNow.DayOfYear), cancellationToken).ConfigureAwait(false);
         var text = new StringBuilder();
-        text.AppendLine("| カナリア | 方法 | 効いた | 見つかった | 詳細 |");
-        text.AppendLine("|---|---|---|---|---|");
+        text.AppendLine("| カナリア | 方法 | 効いた | 異常の箇所を通った | 見つかった | 詳細 |");
+        text.AppendLine("|---|---|---|---|---|---|");
         foreach (var r in results)
         {
-            text.AppendLine(CultureInfo.InvariantCulture, $"| {r.Name} | {r.Method} | {(r.Applied ? "はい" : "いいえ")} | {(r.Detected ? "はい" : "いいえ")} | {r.Detail.Replace("|", "\\|", StringComparison.Ordinal)} |");
+            var exercised = r.Exercised switch { true => "はい", false => "いいえ", null => "-" };
+            text.AppendLine(CultureInfo.InvariantCulture, $"| {r.Name} | {r.Method} | {(r.Applied ? "はい" : "いいえ")} | {exercised} | {(r.Detected ? "はい" : "いいえ")} | {r.Detail.Replace("|", "\\|", StringComparison.Ordinal)} |");
         }
 
+        // 異常の箇所を通らなかったもの（exercised=false）は、見逃しではないので数えない（直近の検出率も同じ）
+        var counted = results.Where(r => r.Exercised != false).ToList();
+        var skipped = results.Count - counted.Count;
         text.AppendLine();
-        text.AppendLine(CultureInfo.InvariantCulture, $"今回：{results.Count(r => r.Detected)}/{results.Count} 個を検出。累積の検出率：{rate:P0}（劣化の兆候として監視する。1回の結果から検出率は推定しない）");
+        text.AppendLine(CultureInfo.InvariantCulture, $"今回：{counted.Count(r => r.Detected)}/{counted.Count} 個を検出{(skipped > 0 ? $"（ほかに {skipped} 個は {CanaryRunner.MaxGames} 対局まで回しても異常の箇所を通らず、数えない）" : string.Empty)}。直近 {CanaryRunner.RecentRuns} 回の検出率：{rate:P0}（劣化の兆候として監視する。1回の結果から検出率は推定しない）");
         run.WriteText("canary.md", text.ToString());
-        var allFound = results.All(r => r.Detected);
+        var allFound = counted.Count > 0 && counted.All(r => r.Detected);
         run.Seal(allFound ? "passed" : "failed");
         CliContext.Out(text.ToString());
         return allFound ? 0 : 1;
@@ -173,82 +296,163 @@ public static class CalibrationCommands
         var sampling = context.Config.Sampling;
         var confidence = sampling?.Confidence ?? 0.95;
 
-        // 検証役の感度：校正の結果があればそれを使う。なければ、機械判定に寄せた代役の感度は「機械判定で見える誤りだけ」なので、上限の計算には使わず未確認とする
+        // 検証役の感度：--sensitivity がなければ、測った値（custos verifier measure の累積。95% 信頼区間の下限）を使う（第21.2〜21.3節）
         var verifierAgent = args.Get("agent") ?? "scripted";
         double? sensitivity = args.Get("sensitivity") is { } s ? double.Parse(s, CultureInfo.InvariantCulture) : null;
-        var rows = new JsonArray();
-        var errors = 0;
+        var measured = sensitivity == null ? VerifierSensitivity.Cumulative(context.Workspace, verifierAgent) : null;
+        sensitivity ??= measured?.Used;
+        var rows = new List<JsonObject>();
         foreach (var entry in sample)
         {
-            // ブラインド判定：元の結論を伏せ、証拠（通信の記録）だけで、機械判定をやり直す（代役）
+            // ブラインド判定：元の結論を伏せ、証拠（そのレポートのセッションと範囲の通信の記録）だけで判定し直す
             var trial = entry.Reports.Count > 0 ? entry.Reports[^1] : null;
-            var verdict = "no_bug";
-            var detail = "証拠の記録を判定し直して、問題は見つからなかった";
             var reportPath = trial == null ? null : FindReport(context.Workspace.ResultsDir, trial);
-            if (reportPath == null)
+            var report = reportPath == null ? null : System.Text.Json.JsonSerializer.Deserialize<TrialReport>(await File.ReadAllTextAsync(reportPath, cancellationToken).ConfigureAwait(false), Json.Options);
+            var verdict = report == null
+                ? new BlindVerdict("unknown", "レポートが見つからない")
+                : await BlindVerifier.JudgeAsync(context.Lab, run, verifierAgent, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken).ConfigureAwait(false);
+            var row = new JsonObject { ["target"] = entry.Id, ["report"] = trial, ["verifier_verdict"] = verdict.Verdict, ["detail"] = verdict.Detail };
+            if (verdict.Seqs is { Count: > 0 } seqs)
             {
-                verdict = "unknown";
-                detail = "レポートが見つからない";
-            }
-            else if (verifierAgent == "claude-code" && new ClaudeCodeLauncher(context.Lab).Unavailable() is { } reason)
-            {
-                verdict = "unknown";
-                detail = "検証役（Claude Code）を起動できない：" + reason;
-            }
-            else
-            {
-                var report = System.Text.Json.JsonSerializer.Deserialize<TrialReport>(await File.ReadAllTextAsync(reportPath, cancellationToken).ConfigureAwait(false), Json.Options);
-                if (report != null && Directory.Exists(Path.Combine(context.Workspace.RecordsDir, report.RecordsSession)))
-                {
-                    using var db = await RecordsDatabase.BuildAsync(context.Lab, report.RecordsFrom, false, cancellationToken).ConfigureAwait(false);
-                    foreach (var invariant in (context.Config.Invariants?.Invariants ?? []).Where(i => i.Kind == InvariantKind.SentSql && i.Query != null))
-                    {
-                        try
-                        {
-                            if (db.Query(invariant.Query ?? string.Empty).Rows.Count > 0)
-                            {
-                                verdict = "bug";
-                                detail = $"証拠の記録で不変条件 {invariant.Id} が破れている";
-                                break;
-                            }
-                        }
-                        catch (Microsoft.Data.Sqlite.SqliteException)
-                        {
-                        }
-                    }
-                }
+                row["seqs"] = new JsonArray(seqs.Select(q => (JsonNode?)q).ToArray());
             }
 
-            if (verdict == "bug")
+            // 食い違いの解消（第21.5節の4）：検証役が「誤り」と言ったものは、仲裁役が記録とルールで確かめる。決められないものは人間が判断する
+            // （custos sample resolve）。代役（機械判定）の所見は、人間が確かめる。判断が付くまでは誤りに数える
+            if (verdict.Verdict == "bug" && report != null)
             {
-                errors++;
+                var ruling = VerifierSensitivity.IsScripted(verifierAgent)
+                    ? new ArbiterRuling("undecided", "代役（機械判定）の所見。人間が確かめる（custos sample resolve）", "-")
+                    : await Arbiter.ResolveAsync(context.Lab, run, entry.Id, verdict, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken).ConfigureAwait(false);
+                row["resolution"] = ruling.ToJson();
+                CliContext.Log($"{entry.Id}（{trial}）：検証役 bug → 仲裁役 {ruling.Decision}（{ruling.Reason}）");
             }
 
-            rows.Add(new JsonObject { ["target"] = entry.Id, ["report"] = trial, ["verifier_verdict"] = verdict, ["detail"] = detail });
+            rows.Add(row);
         }
 
-        double? upper = n == 0 ? null : Proportions.ErrorRateUpperBound(errors, n, confidence, sensitivity ?? 1.0);
+        var tally = SampleOutcome.Tally(rows);
+        var upper = SampleOutcome.Upper(tally.Errors, n, confidence, sensitivity);
         var epsilon = sampling?.Categories.Values.Select(c => EpsilonPolicy.Resolve(c, ledger.Count, sensitivity)).ToList() ?? [];
         var summary = new JsonObject
         {
             ["population"] = ledger.Count,
             ["verified"] = verified.Count,
             ["sampled"] = n,
-            ["errors"] = errors,
+            ["flagged"] = tally.Flagged,
+            ["confirmed"] = tally.Confirmed,
+            ["refuted"] = tally.Refuted,
+            ["pending"] = tally.Pending,
+            ["errors"] = tally.Errors,
             ["confidence"] = confidence,
             ["verifier"] = verifierAgent,
             ["verifier_sensitivity"] = sensitivity,
             ["error_rate_upper"] = upper,
-            ["sensitivity_note"] = sensitivity == null ? "検証役の感度が未測定のため、上限は感度1（見落としなし）を仮定した値。実際の上限はこれより大きい（未確認）" : null,
+            ["sensitivity_source"] = args.Get("sensitivity") != null ? "--sensitivity" : measured != null ? "custos verifier measure の累積（95% 信頼区間の下限）" : null,
+            ["sensitivity_note"] = sensitivity == null ? "検証役の感度が未測定のため、上限は感度1（見落としなし）を仮定した値。実際の上限はこれより大きい（未確認）" : sensitivity < VerifierSensitivity.Threshold ? $"検証役の感度 {sensitivity:P0} が基準 {VerifierSensitivity.Threshold:P0} を下回る。この検証役での抜き取りは当てにならない（人間の担当にする。第21.3節）" : null,
             ["epsilon_targets"] = new JsonArray(epsilon.Select(e => (JsonNode?)JsonNode.Parse(Json.SerializeCompact(e))).ToArray()),
-            ["rows"] = rows,
+            ["rows"] = new JsonArray(rows.Select(r => (JsonNode?)r).ToArray()),
         };
         run.WriteJson("sample.json", summary);
-        var text = string.Create(CultureInfo.InvariantCulture, $"抜き取り：台帳 {ledger.Count} 件、確認済み {verified.Count} 件から {n} 件。検証役が誤りと判定 {errors} 件。誤り率の上限（{confidence:P0}）：{(upper is { } u ? u.ToString("P1", CultureInfo.InvariantCulture) : "出せない")}{(sensitivity == null ? "（検証役の感度は未測定。感度1を仮定）" : string.Empty)}");
-        run.WriteText("sample.md", text);
+        var text = string.Create(CultureInfo.InvariantCulture, $"抜き取り：台帳 {ledger.Count} 件、確認済み {verified.Count} 件から {n} 件。{SampleOutcome.Describe(tally)}。誤り率の上限（{confidence:P0}）：{(upper is { } u ? u.ToString("P1", CultureInfo.InvariantCulture) : "出せない")}{(sensitivity == null ? "（検証役の感度は未測定。感度1を仮定）" : $"（検証役の感度 {sensitivity:P0}{(measured != null ? "。測った値" : string.Empty)}）")}");
+        run.WriteText("sample.md", SampleMarkdown(text, rows));
         run.Seal("passed");
-        CliContext.Out(text);
+        CliContext.Out(text + PendingNote(rows));
         return 0;
+    }
+
+    /// <summary>
+    /// custos sample resolve --report &lt;試行ID&gt; --decision error|not_error --reason &lt;理由&gt; [--sample &lt;ID&gt;]：抜き取りの食い違いを人間が決める（第21.5節の4）。
+    /// 最新の抜き取り（または --sample）の1件に人間の判断を書き、集計と誤り率の上限を出し直して、新しい抜き取りの結果（resolves に元の ID）として封をする。
+    /// リリース判定は最新の抜き取りの結果を読むので、判断が反映される。--report には、試行 ID か確認対象の ID を書く。
+    /// </summary>
+    public static async Task<int> SampleResolveAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(args);
+        var key = args.Get("report") ?? throw new CustosException("--report <試行ID か確認対象の ID> が要ります");
+        var decision = args.Get("decision") switch
+        {
+            "error" => "confirmed",
+            "not_error" => "refuted",
+            _ => throw new CustosException("--decision には error（誤りだった）か not_error（誤りではなかった）を書いてください"),
+        };
+        var reason = args.Get("reason") is { Length: > 0 } r ? r : throw new CustosException("--reason <判断の理由> が要ります（記録の seq と値、照らしたルール）");
+        var runs = Path.Combine(context.Workspace.ResultsDir, "runs");
+        var latest = (Directory.Exists(runs) ? Directory.GetDirectories(runs, "*-sample").OrderDescending(StringComparer.Ordinal).FirstOrDefault(d => File.Exists(Path.Combine(d, "sample.json"))) : null)
+            ?? throw new CustosException("抜き取りの結果がありません（custos sample を先に実行してください）");
+        // リリース判定は最新の抜き取りの結果を読む。古い抜き取りに判断を書くと、古い結果が最新になってしまうので、最新のものだけに書く
+        if (args.Get("sample") is { } id && !Path.GetFileName(latest).StartsWith(id, StringComparison.Ordinal))
+        {
+            throw new CustosException($"{id} は最新の抜き取り（{Path.GetFileName(latest)}）ではありません。判断は最新の抜き取りに書きます");
+        }
+
+        var sourceDir = latest;
+        var summary = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(sourceDir, "sample.json"), cancellationToken).ConfigureAwait(false)) as JsonObject
+            ?? throw new CustosException("抜き取りの結果を読めません：" + sourceDir);
+        var rows = (summary["rows"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        var matches = rows.Where(row => row["report"]?.ToString() == key || row["target"]?.ToString() == key).ToList();
+        if (matches.Count != 1)
+        {
+            throw new CustosException(matches.Count == 0
+                ? $"{Path.GetFileName(sourceDir)} に {key} の行がありません（試行 ID か確認対象の ID を書いてください）"
+                : $"{key} に当たる行が {matches.Count} 件あります。試行 ID で指定してください");
+        }
+
+        var target = matches[0];
+        var resolution = new ArbiterRuling(decision, reason, "human").ToJson();
+        resolution["at"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        if (target["resolution"] is JsonObject previous)
+        {
+            resolution["previous"] = previous.DeepClone();
+        }
+
+        target["resolution"] = resolution;
+        var tally = SampleOutcome.Tally(rows);
+        var sampled = summary["sampled"]?.GetValue<int>() ?? rows.Count;
+        var confidence = summary["confidence"]?.GetValue<double>() ?? 0.95;
+        var sensitivity = summary["verifier_sensitivity"]?.GetValue<double?>();
+        var upper = SampleOutcome.Upper(tally.Errors, sampled, confidence, sensitivity);
+        summary["flagged"] = tally.Flagged;
+        summary["confirmed"] = tally.Confirmed;
+        summary["refuted"] = tally.Refuted;
+        summary["pending"] = tally.Pending;
+        summary["errors"] = tally.Errors;
+        summary["error_rate_upper"] = upper;
+        summary["resolves"] = Path.GetFileName(sourceDir);
+        var run = context.Results.Begin("sample", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["resolves"] = Path.GetFileName(sourceDir), ["report"] = key, ["decision"] = decision });
+        run.WriteJson("sample.json", summary);
+        var text = string.Create(CultureInfo.InvariantCulture, $"抜き取り（{Path.GetFileName(sourceDir)} の {key} を人間が「{(decision == "confirmed" ? "誤りだった" : "誤りではなかった")}」と判断）：{SampleOutcome.Describe(tally)}。誤り率の上限（{confidence:P0}）：{(upper is { } u ? u.ToString("P1", CultureInfo.InvariantCulture) : "出せない")}");
+        run.WriteText("sample.md", SampleMarkdown(text, rows));
+        run.Seal("passed");
+        CliContext.Out(text + (decision == "confirmed" ? $"\n確認済みだった {target["target"]} に誤りがあった：登録簿に登録し（custos bug add）、その対象を確認し直してください（第21.10節）" : string.Empty) + PendingNote(rows));
+        return 0;
+    }
+
+    private static string Cell(string? text) => (text ?? string.Empty).Replace("|", "\\|", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
+
+    private static string SampleMarkdown(string headline, IReadOnlyList<JsonObject> rows)
+    {
+        var text = new StringBuilder();
+        text.AppendLine(headline);
+        text.AppendLine();
+        text.AppendLine("| 確認対象 | 試行 | 検証役 | 理由 | 食い違いの判断 | 扱い |");
+        text.AppendLine("|---|---|---|---|---|---|");
+        foreach (var row in rows)
+        {
+            var resolution = row["resolution"];
+            var judged = resolution == null ? "-" : $"{resolution["decision"]}（{resolution["by"]}）：{Cell(resolution["reason"]?.ToString())}";
+            var status = SampleOutcome.Status(row) switch { SampleRowStatus.Error => "誤り", SampleRowStatus.Pending => "判断待ち（誤りに数える）", _ => "誤りではない" };
+            text.AppendLine(CultureInfo.InvariantCulture, $"| {row["target"]} | {row["report"]} | {row["verifier_verdict"]} | {Cell(row["detail"]?.ToString())} | {judged} | {status} |");
+        }
+
+        return text.ToString();
+    }
+
+    private static string PendingNote(IReadOnlyList<JsonObject> rows)
+    {
+        var pending = rows.Where(r => SampleOutcome.Status(r) == SampleRowStatus.Pending).Select(r => r["report"]?.ToString() ?? r["target"]?.ToString()).ToList();
+        return pending.Count == 0 ? string.Empty : $"\n判断待ち {pending.Count} 件（{string.Join(", ", pending)}）：記録を確かめて custos sample resolve --report <試行ID> --decision error|not_error --reason <理由> で決めてください";
     }
 
     /// <summary>custos maturity：成熟度のレベルと個別の数値（第17.5〜17.6節）。</summary>
@@ -278,7 +482,13 @@ public static class CalibrationCommands
         }
 
         var registry = BugRegistry.OpenAdmin(RegistryPaths.From(context.Workspace).RegistryDb);
-        var open = registry.List().Where(b => b.FixedIn == null).ToList();
+
+        // 重複（link の duplicate_of）は元のバグで代表させて数えない（第20.7節）。以前は、機械判定が同じ不具合を
+        // 別の記録として見つけた分（例：BUG-0024 は BUG-0004 の重複）まで、未解決として二重に数えていた。
+        // 取り下げた記録（withdrawn：バグではなかった）も数えない
+        var open = registry.List()
+            .Where(b => b.FixedIn == null && !registry.Links(b.Id).Any(l => l.Kind is "duplicate_of" or "withdrawn"))
+            .ToList();
         var findings = open.GroupBy(b => (Severity: ParseSeverity(b.Severity), Security: b.Category is "hidden_info" or "seat_hijack" or "xss" or "sqli" or "server_intrusion" or "secret"))
             .Select(g => new OpenFindings(g.Key.Severity, g.Key.Security, g.Count())).ToList();
         var canaryRate = ReadCanaryRate(context.Workspace);
@@ -347,17 +557,10 @@ public static class CalibrationCommands
         _ => Severity.Low,
     };
 
-    private static double? ReadCanaryRate(Workspace workspace)
-    {
-        var path = Path.Combine(workspace.DataDir, "calibration", "canaries.jsonl");
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
-        var all = File.ReadAllLines(path).Select(l => JsonNode.Parse(l)).OfType<JsonNode>().Where(n => n["applied"]?.GetValue<bool>() != false).ToList();
-        return all.Count == 0 ? null : (double)all.Count(n => n["detected"]?.GetValue<bool>() == true) / all.Count;
-    }
+    // カナリアの表示と同じ数え方（excluded・exercised=false を数えない）。以前はここだけ applied しか見ておらず、
+    // 判定が当てにならないと印を付けた試行（excluded）まで数えていた
+    private static double? ReadCanaryRate(Workspace workspace) =>
+        CanaryRunner.CumulativeRate(Path.Combine(workspace.DataDir, "calibration", "canaries.jsonl"));
 
     private static string? FindReport(string resultsDir, string trialId)
     {
@@ -413,17 +616,18 @@ public static class CalibrationCommands
         }
 
         var report = newest with { Items = infos.Values.OrderBy(i => i.Id, StringComparer.Ordinal).ToList(), Results = results.Values.OrderBy(r => r.Id, StringComparer.Ordinal).ToList() };
+        // レベル3の条件の「カナリアの検出率」は、毎ループのカナリアの直近3回の実行（第17.5節、第19.7節）。リリース判定と同じ数え方。
+        // 以前は校正で仕込んだバグの検出率をカナリアの検出率として渡していた（校正用バグの検出率は参考の数値として別に出す）
         var latest = Path.Combine(context.Workspace.DataDir, "calibration", "latest.json");
+        var calibration = File.Exists(latest) ? System.Text.Json.JsonSerializer.Deserialize<CalibrationResult>(File.ReadAllText(latest), Json.Options) : null;
+        var canaryRate = ReadCanaryRate(context.Workspace);
         CalibrationEvidence? evidence = null;
-        if (File.Exists(latest))
+        if (calibration != null || canaryRate != null)
         {
-            var calibration = System.Text.Json.JsonSerializer.Deserialize<CalibrationResult>(File.ReadAllText(latest), Json.Options);
-            if (calibration != null)
-            {
-                var total = calibration.Layers.Where(l => l.Layer != "R1V1").Sum(l => l.Seeded);
-                var hit = calibration.Layers.Where(l => l.Layer != "R1V1").Sum(l => l.Detected);
-                evidence = new CalibrationEvidence(total == 0 ? null : (double)hit / total, 0.9, calibration.At, calibration.Basis, null, null, LedgerStore.Coverage(LedgerStore.Load(context.Workspace)), null);
-            }
+            var total = calibration?.Layers.Where(l => l.Layer != "R1V1").Sum(l => l.Seeded) ?? 0;
+            var hit = calibration?.Layers.Where(l => l.Layer != "R1V1").Sum(l => l.Detected) ?? 0;
+            var verifier = VerifierSensitivity.Cumulative(context.Workspace, "claude-code") ?? VerifierSensitivity.Cumulative(context.Workspace, "scripted");
+            evidence = new CalibrationEvidence(canaryRate, 0.9, calibration?.At, calibration?.Basis ?? "none", verifier?.Used, null, LedgerStore.Coverage(LedgerStore.Load(context.Workspace)), null, total == 0 ? null : (double)hit / total);
         }
 
         return (report, MaturityCalculator.Compute(context.Config, report, evidence));

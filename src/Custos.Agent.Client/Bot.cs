@@ -120,6 +120,8 @@ public static class Bot
         var lastProgress = stopwatch.Elapsed;
         while (stopwatch.Elapsed < timeout && !cancellationToken.IsCancellationRequested)
         {
+            // 調べる前に「次のイベント」を取っておく（調べた後に届いたイベントで、すぐに起きられるように）
+            var wake = users.Select(u => Session(sessions, u).NextEvent).ToList();
             var progressed = false;
             foreach (var user in users)
             {
@@ -163,11 +165,6 @@ public static class Bot
                     };
                     var item = choices[index];
                     var value = item is JsonObject obj && protocol.ObjectChoiceField != null ? obj[protocol.ObjectChoiceField]?.DeepClone() : item?.DeepClone();
-                    if (think > TimeSpan.Zero)
-                    {
-                        await Task.Delay(think, cancellationToken).ConfigureAwait(false);
-                    }
-
                     var replyValue = BotProtocol.Fill(protocol.ReplyTemplate, value, session.Memory);
                     await session.EmitAsync(protocol.ReplyEvent, [replyValue], false, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
                     moves++;
@@ -184,6 +181,14 @@ public static class Bot
                     {
                         stopReason = "max_moves";
                         goto Done;
+                    }
+
+                    // 直列に送る（think）：返答の後に待ち、その返答へのサーバーの反応（次の選択の要求など）が届いてから次の要求を見る。
+                    // 返答の前に待つと、返答の直後にほかの利用者の要求を見ることになり、反応が届いたかどうかで答える順序がぶれる
+                    // （決定性の測定。設計書 第22.2節「並行の操作の順序はぶれの原因」）
+                    if (think > TimeSpan.Zero)
+                    {
+                        await Task.Delay(think, cancellationToken).ConfigureAwait(false);
                     }
                 }
             }
@@ -207,7 +212,10 @@ public static class Bot
                     break;
                 }
 
-                await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+                // 誰かにイベントが届いたらすぐに起きる（以前は 20 ms ごとに見に行っていたので、返答が最大 20 ms 遅れ、
+                // 性能の計測の妥当性（送信の遅れが SLO の 2 % 以内）を負荷側が満たせなかった）。詰みの判定のため、長くても 20 ms で見直す
+                await Task.WhenAny([.. wake, Task.Delay(20, cancellationToken)]).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
             }
         }
 

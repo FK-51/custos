@@ -353,6 +353,11 @@ public sealed record NodeResources(double? Cpus, string? Cpuset, long? MemoryByt
 public sealed record NetworkConditions(long? BandwidthBps, TimeSpan? Latency, TimeSpan? Jitter, double? Loss);
 
 /// <summary>計測を無効とする基準（設計書 第23.1節）。</summary>
+/// <param name="VariancePercentile">
+/// ばらつき（F-4 の変動係数）を見る応答時間のパーセンタイル（0〜1。既定は 0.99）。
+/// 通信の損失のあるプロファイルでは、TCP の再送に当たる手の割合が 1 % 前後になり、99パーセンタイルが再送の境目に乗って
+/// 計測ごとに大きく振れることがある（my-app の mini-1 では 150 ms と 300 ms の2つの山。変動係数 38 %）。
+/// </param>
 public sealed record ValidityCriteria(
     double LoadCpuMax,
     double SendLagP99Max,
@@ -362,7 +367,8 @@ public sealed record ValidityCriteria(
     bool SteadyStateCheck,
     int Runs,
     double DetectRegression,
-    double MaxCv)
+    double MaxCv,
+    double VariancePercentile = 0.99)
 {
     /// <summary>第23.1節の初期値。</summary>
     public static readonly ValidityCriteria Default = new(0.70, 0.02, 0.03, false, 0.05, true, 5, 0.10, 0.05);

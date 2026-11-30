@@ -63,6 +63,14 @@ public sealed record Measurement(
 /// </summary>
 public static class PerfRunner
 {
+    /// <summary>
+    /// 適合テスト F-2〜F-4 の1回の計測の大きさ（perf run の既定と同じ）。以前は4局（2局ずつ同時）で、99パーセンタイルが数十手の最大値とほぼ同じになり、
+    /// 同じ条件でも変動係数が 22 % になって F-4 が不合格になっていた（F-3 の「同じビルド同士」も変化 −21 % で、かろうじて差なしだった）。
+    /// </summary>
+    private const int ConformanceGames = 20;
+
+    private const int ConformanceConcurrency = 5;
+
     /// <summary>負荷をかけて1回計測する。</summary>
     public static async Task<Measurement> MeasureAsync(Lab.Lab lab, int games, int concurrency, int seed, CancellationToken cancellationToken)
     {
@@ -75,6 +83,7 @@ public static class PerfRunner
         var referenceBefore = await ReferenceWorkloadAsync(lab, cancellationToken).ConfigureAwait(false);
         var memoryBefore = await AppMemoryMbAsync(lab, cancellationToken).ConfigureAwait(false);
         var stealBefore = await ReadCpuStatAsync(lab, cancellationToken).ConfigureAwait(false);
+        var swapBefore = await SwapActivityAsync(lab, cancellationToken).ConfigureAwait(false);
         using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var probeTask = ProbeLoopAsync(lab, probeCts.Token);
         var stopwatch = Stopwatch.StartNew();
@@ -97,7 +106,11 @@ public static class PerfRunner
         var memoryAfter = await AppMemoryMbAsync(lab, cancellationToken).ConfigureAwait(false);
         var referenceAfter = await ReferenceWorkloadAsync(lab, cancellationToken).ConfigureAwait(false);
         var stealAfter = await ReadCpuStatAsync(lab, cancellationToken).ConfigureAwait(false);
-        var swap = await SwapUsedAsync(lab, cancellationToken).ConfigureAwait(false);
+        var swapAfter = await SwapActivityAsync(lab, cancellationToken).ConfigureAwait(false);
+
+        // スワップ：計測の間にページの出し入れがあったか（以前は「使用中のスワップが 0 より大きいか」で、
+        // 計測と関係なく前に1ページ出ただけのホストでは、すべての計測が無効になっていた）
+        var swap = swapAfter > swapBefore;
 
         var latencies = (load["latency_ms"] as JsonArray ?? []).Select(v => v?.GetValue<double>() ?? 0).ToList();
         var lags = (load["send_lag_ms"] as JsonArray ?? []).Select(v => v?.GetValue<double>() ?? 0).ToList();
@@ -156,6 +169,7 @@ public static class PerfRunner
         var valid = new List<Measurement>();
         var all = new List<Measurement>();
         var consecutiveInvalid = 0;
+        await WarmUpAsync(lab, cancellationToken).ConfigureAwait(false);
         while (valid.Count < runs)
         {
             var measurement = await MeasureAsync(lab, games, concurrency, seed + all.Count, cancellationToken).ConfigureAwait(false);
@@ -222,11 +236,11 @@ public static class PerfRunner
         var container = Containers.Client(lab.Project, 1);
         var inspect = await lab.Docker.InspectAsync(container, cancellationToken).ConfigureAwait(false);
         var original = inspect?["HostConfig"]?["CpusetCpus"]?.GetValue<string>() ?? string.Empty;
-        var normal = await SeriesAsync(lab, 3, 4, 2, 11, run, "headroom-normal", cancellationToken).ConfigureAwait(false);
+        var normal = await SeriesAsync(lab, 3, ConformanceGames, ConformanceConcurrency, 11, run, "headroom-normal", cancellationToken).ConfigureAwait(false);
         var cpus = await lab.Docker.RunCheckedAsync(["info", "--format", "{{.NCPU}}"], "docker info", TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
         var all = int.Parse(cpus.Trim(), CultureInfo.InvariantCulture);
         await lab.Docker.RunAsync(["update", "--cpuset-cpus", $"0-{all - 1}", container], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
-        var doubled = await SeriesAsync(lab, 3, 4, 2, 11, run, "headroom-doubled", cancellationToken).ConfigureAwait(false);
+        var doubled = await SeriesAsync(lab, 3, ConformanceGames, ConformanceConcurrency, 11, run, "headroom-doubled", cancellationToken).ConfigureAwait(false);
         await lab.Docker.RunAsync(["update", "--cpuset-cpus", string.IsNullOrEmpty(original) ? $"0-{all - 1}" : original, container], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
         var a = normal.Valid.Select(m => m.P99Ms).ToList();
         var b = doubled.Valid.Select(m => m.P99Ms).ToList();
@@ -247,13 +261,13 @@ public static class PerfRunner
     {
         ArgumentNullException.ThrowIfNull(lab);
         var runs = 5;
-        var baseline = await SeriesAsync(lab, runs, 4, 2, 21, run, "negative-a", cancellationToken).ConfigureAwait(false);
-        var same = await SeriesAsync(lab, runs, 4, 2, 21, run, "negative-b", cancellationToken).ConfigureAwait(false);
+        var baseline = await SeriesAsync(lab, runs, ConformanceGames, ConformanceConcurrency, 21, run, "negative-a", cancellationToken).ConfigureAwait(false);
+        var same = await SeriesAsync(lab, runs, ConformanceGames, ConformanceConcurrency, 21, run, "negative-b", cancellationToken).ConfigureAwait(false);
         var rules = lab.ReadRules();
         rules["rules"] = new JsonArray(new JsonObject { ["name"] = "perf-canary-delay", ["action"] = "delay", ["ms"] = 120, ["match"] = new JsonObject { ["event"] = "*", ["dir"] = "s2c" } });
         await lab.WriteRulesAsync(rules).ConfigureAwait(false);
         await Task.Delay(800, cancellationToken).ConfigureAwait(false);
-        var canary = await SeriesAsync(lab, runs, 4, 2, 21, run, "positive-canary", cancellationToken).ConfigureAwait(false);
+        var canary = await SeriesAsync(lab, runs, ConformanceGames, ConformanceConcurrency, 21, run, "positive-canary", cancellationToken).ConfigureAwait(false);
         rules["rules"] = new JsonArray();
         await lab.WriteRulesAsync(rules).ConfigureAwait(false);
         var detect = Detectable(lab);
@@ -275,15 +289,28 @@ public static class PerfRunner
     {
         ArgumentNullException.ThrowIfNull(lab);
         var profile = lab.Config.Environment.ResourceProfiles[lab.State.Profile ?? string.Empty];
-        var series = await SeriesAsync(lab, profile.Validity.Runs, 4, 2, 31, run, "variance", cancellationToken).ConfigureAwait(false);
-        var values = series.Valid.Select(m => m.P99Ms).ToList();
+        var series = await SeriesAsync(lab, profile.Validity.Runs, ConformanceGames, ConformanceConcurrency, 31, run, "variance", cancellationToken).ConfigureAwait(false);
+
+        // ばらつきを見るパーセンタイルはプロファイルの validity.variance_percentile（既定 99）
+        var percentile = profile.Validity.VariancePercentile;
+        var values = VarianceValues(series.Valid, percentile);
         var verdict = MeasurementValidity.EvaluateSeries(values, profile.Validity);
+        var label = (percentile * 100).ToString("0.#", CultureInfo.InvariantCulture);
         return new JsonObject
         {
             ["ok"] = verdict.Comparable && !series.EnvironmentProblem,
-            ["summary"] = $"{values.Count} 回の99パーセンタイルの変動係数 {verdict.CoefficientOfVariation:P1}（上限 {profile.Validity.MaxCv:P1}）{(series.EnvironmentProblem ? "。3回続けて無効になった（環境の問題）" : string.Empty)}",
+            ["summary"] = $"{values.Count} 回の{label}パーセンタイルの変動係数 {verdict.CoefficientOfVariation:P1}（上限 {profile.Validity.MaxCv:P1}）{(series.EnvironmentProblem ? "。3回続けて無効になった（環境の問題）" : string.Empty)}",
+            ["percentile"] = percentile,
+            ["values_ms"] = new JsonArray(values.Select(v => (JsonNode?)JsonValue.Create(Math.Round(v, 1))).ToArray()),
             ["reasons"] = new JsonArray(verdict.Reasons.Select(r => (JsonNode?)JsonValue.Create(r)).ToArray()),
         };
+    }
+
+    /// <summary>F-4 で比べる値：各計測の応答時間の、指定したパーセンタイル（0〜1）。応答のない計測は除く。</summary>
+    public static IReadOnlyList<double> VarianceValues(IEnumerable<Measurement> measurements, double percentile)
+    {
+        ArgumentNullException.ThrowIfNull(measurements);
+        return measurements.Where(m => m.LatenciesMs.Count > 0).Select(m => Descriptive.Percentile(m.LatenciesMs, percentile)).ToList();
     }
 
     /// <summary>容量：基準を守れる最大の同時対局数（第23.6節の「換算するのは容量」、第26.4節）。</summary>
@@ -292,13 +319,34 @@ public static class PerfRunner
         ArgumentNullException.ThrowIfNull(lab);
         var slo = SloThreshold(lab) ?? 300;
         var steps = new JsonArray();
+        await WarmUpAsync(lab, cancellationToken).ConfigureAwait(false);
         var capacity = 0;
         var bottleneck = "unknown";
         for (var concurrency = 1; concurrency <= maxConcurrency; concurrency *= 2)
         {
-            var measurement = await MeasureAsync(lab, concurrency * 2, concurrency, 41 + concurrency, cancellationToken).ConfigureAwait(false);
-            run.AppendJsonLine("perf/capacity.jsonl", measurement.ToJson());
-            var within = measurement.State != MeasurementState.Invalid && measurement.P99Ms <= slo && measurement.ErrorRate <= 0.001;
+            // 無効な計測（負荷側の遅れ、基準ワークロードのずれなど）は「基準を守れない」ではなく「分からない」なので、
+            // 測り直す（3回続けて無効なら環境の問題として止める。第23.4節。以前は1回目の無効で容量 0 になっていた）
+            Measurement? measurement = null;
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                // 対局数は、同時数の2倍と、perf run の既定（10 対局）の大きい方。同時1〜4のときに2〜8対局（数十手）しかないと、
+                // 99パーセンタイルが最大値とほぼ同じになり、1回の再送（損失 0.5 % のプロファイル）で基準を超えて容量が決まってしまう
+                measurement = await MeasureAsync(lab, Math.Max(10, concurrency * 2), concurrency, 41 + concurrency + (attempt * 1000), cancellationToken).ConfigureAwait(false);
+                run.AppendJsonLine("perf/capacity.jsonl", measurement.ToJson());
+                if (measurement.State != MeasurementState.Invalid)
+                {
+                    break;
+                }
+            }
+
+            if (measurement == null || measurement.State == MeasurementState.Invalid)
+            {
+                steps.Add(new JsonObject { ["concurrency"] = concurrency, ["state"] = "Invalid", ["reasons"] = new JsonArray((measurement?.Reasons ?? []).Select(r => (JsonNode?)JsonValue.Create(r)).ToArray()) });
+                bottleneck = "environment";
+                break;
+            }
+
+            var within = measurement.P99Ms <= slo && measurement.ErrorRate <= 0.001;
             steps.Add(new JsonObject { ["concurrency"] = concurrency, ["p99_ms"] = measurement.P99Ms, ["error_rate"] = measurement.ErrorRate, ["state"] = measurement.State.ToString(), ["within_slo"] = within });
             if (!within)
             {
@@ -353,6 +401,12 @@ public static class PerfRunner
     }
 
     /// <summary>基準ワークロード（決まった小さな計算）の所要時間（第23.1節）。</summary>
+    /// <summary>
+    /// 計測の前に基準ワークロードを一度回して捨てる。起動直後の1回目は遅く（実測で約3倍）、最初の計測が
+    /// 「基準ワークロードがずれた」で毎回無効になっていた。
+    /// </summary>
+    private static Task<double> WarmUpAsync(Lab.Lab lab, CancellationToken cancellationToken) => ReferenceWorkloadAsync(lab, cancellationToken);
+
     private static async Task<double> ReferenceWorkloadAsync(Lab.Lab lab, CancellationToken cancellationToken)
     {
         var watch = Stopwatch.StartNew();
@@ -373,11 +427,14 @@ public static class PerfRunner
         return parts.Count >= 8 ? (parts.Sum(), parts[7]) : (0, 0);
     }
 
-    private static async Task<bool> SwapUsedAsync(Lab.Lab lab, CancellationToken cancellationToken)
+    /// <summary>ホストのスワップの出し入れの累計（/proc/vmstat の pswpin + pswpout。ページ数）。</summary>
+    private static async Task<long> SwapActivityAsync(Lab.Lab lab, CancellationToken cancellationToken)
     {
-        var result = await lab.Docker.RunAsync(["exec", Containers.Ops(lab.Project), "sh", "-c", "grep -E '^(SwapTotal|SwapFree)' /proc/meminfo"], TimeSpan.FromSeconds(20), cancellationToken: cancellationToken).ConfigureAwait(false);
-        var values = result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => long.TryParse(l.Split(':')[1].Trim().Split(' ')[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : 0).ToList();
-        return values.Count == 2 && values[0] - values[1] > 0;
+        var result = await lab.Docker.RunAsync(["exec", Containers.Ops(lab.Project), "sh", "-c", "grep -E '^(pswpin|pswpout) ' /proc/vmstat"], TimeSpan.FromSeconds(20), cancellationToken: cancellationToken).ConfigureAwait(false);
+        return result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .Where(p => p.Length == 2)
+            .Sum(p => long.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : 0);
     }
 
     /// <summary>計測の間、アプリの応答時間を外から測る（イベントループの遅れの近似。第25.2節）。</summary>

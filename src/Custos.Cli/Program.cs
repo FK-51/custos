@@ -3,9 +3,11 @@ using Custos.Cli.Commands;
 using Custos.Core.Util;
 
 // コマンド custos（指示書 付録A）。管理側のホストで動く。
+// 値を取らない指定（CliArgs.Flag で読むもの）。ここにない名前は、次の引数を値として読む
 var flags = new HashSet<string>(StringComparer.Ordinal)
 {
     "json", "rebuild", "overwrite", "egress", "all", "raw", "help", "sign", "all-breakage", "keep", "no-build", "strict", "dry-run",
+    "no-reset", "no-register", "register", "allow-used", "phases", "share", "stage1", "withdraw",
 };
 var commands = CommandTable.Build();
 if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
@@ -53,11 +55,43 @@ try
 }
 catch (CustosException e)
 {
+    SealOpenRuns("error", e.Message);
     await Console.Error.WriteLineAsync("エラー：" + e.Message).ConfigureAwait(false);
     return 1;
 }
 catch (OperationCanceledException)
 {
+    SealOpenRuns("aborted", "中断した（Ctrl+C）");
     await Console.Error.WriteLineAsync("中断しました").ConfigureAwait(false);
     return 130;
+}
+catch (Exception e)
+{
+    // 想定していない例外（ディスクの満杯など）でも、始めた実行に理由を書いて封をしてから落ちる
+    SealOpenRuns("error", e.ToString());
+    throw;
+}
+
+// 封をしていない実行に封をする。封をすること自体が失敗しても（ディスクの満杯など）、元のエラーを隠さない
+static void SealOpenRuns(string status, string reason)
+{
+    try
+    {
+        foreach (var id in Custos.Core.Results.RunStore.SealOpenRuns(status, reason))
+        {
+            Console.Error.WriteLine($"実行 {id} を {status} として封をしました");
+        }
+    }
+    catch (IOException e)
+    {
+        Console.Error.WriteLine("封をできなかった実行があります：" + e.Message);
+    }
+    catch (UnauthorizedAccessException e)
+    {
+        Console.Error.WriteLine("封をできなかった実行があります：" + e.Message);
+    }
+    catch (CustosException e)
+    {
+        Console.Error.WriteLine("封をできなかった実行があります：" + e.Message);
+    }
 }
