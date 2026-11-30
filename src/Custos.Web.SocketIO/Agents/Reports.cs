@@ -68,6 +68,42 @@ public sealed class ReportChecker
         _ledger = ledger.ToDictionary(e => e.Id, StringComparer.Ordinal);
     }
 
+    /// <summary>
+    /// 手順の照合：書いてある操作が、その利用者の接続から送られたイベントとして記録にあるか。
+    /// users の値は socket.id。接続を作り直した利用者は、カンマか空白で区切って並べてよい。
+    /// eioToSocketId は、記録の接続（Engine.IO の sid）から socket.id への対応（RecordStore.SocketIds）。
+    /// 返り値の Unmapped は、操作に出てくるのに、記録にある socket.id が users に書かれていない利用者。
+    /// </summary>
+    public static (int Matched, IReadOnlyList<string> Unmapped) MatchSteps(IReadOnlyList<TrialAction> actions, IReadOnlyDictionary<string, string> users, IReadOnlyDictionary<string, string> eioToSocketId, IEnumerable<RecordEntry> records)
+    {
+        ArgumentNullException.ThrowIfNull(actions);
+        ArgumentNullException.ThrowIfNull(users);
+        ArgumentNullException.ThrowIfNull(eioToSocketId);
+        var socketToSids = eioToSocketId.GroupBy(p => p.Value, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Select(p => p.Key).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
+        var userSids = users.ToDictionary(
+            p => p.Key,
+            p => (p.Value ?? string.Empty).Split(UserSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .SelectMany(id => socketToSids.TryGetValue(id, out var set) ? set : [])
+                .ToHashSet(StringComparer.Ordinal),
+            StringComparer.Ordinal);
+        var unmapped = actions.Select(a => a.User).Distinct(StringComparer.Ordinal).Where(u => !userSids.TryGetValue(u, out var s) || s.Count == 0).ToList();
+        var sent = records.Where(e => e.Kind == "eio" && e.Dir == "c2s" && e.Sio == "event" && e.Sid != null).ToList();
+        var matched = 0;
+        foreach (var action in actions)
+        {
+            var sids = userSids.TryGetValue(action.User, out var set) ? set : [];
+            var wanted = JsJson.Stringify(action.Args);
+            if (sent.Any(e => e.Sid is { } sid && sids.Contains(sid) && e.EventName == action.Event && JsJson.Stringify(e.Args ?? new JsonArray()) == wanted))
+            {
+                matched++;
+            }
+        }
+
+        return (matched, unmapped);
+    }
+
+    private static readonly char[] UserSeparators = [',', ' ', '\t', '\n'];
+
     /// <summary>確かめる。runDir は証拠の相対パスの基準。</summary>
     public async Task<ReportCheck> CheckAsync(TrialReport report, string runDir, CancellationToken cancellationToken)
     {
@@ -106,17 +142,12 @@ public sealed class ReportChecker
         }
         else if (records != null)
         {
-            var socketToSids = records.SocketIds().GroupBy(p => p.Value, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Select(p => p.Key).ToHashSet(StringComparer.Ordinal), StringComparer.Ordinal);
-            var window = records.Read(report.RecordsFrom).Where(e => e.Seq <= report.RecordsTo && e.Kind == "eio" && e.Dir == "c2s" && e.Sio == "event").ToList();
-            foreach (var action in report.Actions)
+            var window = records.Read(report.RecordsFrom).Where(e => e.Seq <= report.RecordsTo).ToList();
+            var steps = MatchSteps(report.Actions, report.Users, records.SocketIds(), window);
+            matched = steps.Matched;
+            if (steps.Unmapped.Count > 0)
             {
-                var sids = report.Users.TryGetValue(action.User, out var socketId) && socketToSids.TryGetValue(socketId, out var set) ? set : [];
-                var wanted = JsJson.Stringify(action.Args);
-                var found = window.Any(e => e.Sid != null && sids.Contains(e.Sid) && e.EventName == action.Event && JsJson.Stringify(e.Args ?? new JsonArray()) == wanted);
-                if (found)
-                {
-                    matched++;
-                }
+                problems.Add($"users に、記録にある socket.id が書かれていない利用者：{string.Join("、", steps.Unmapped)}");
             }
 
             if (matched < report.Actions.Count)
@@ -158,7 +189,8 @@ public sealed class ReportChecker
         bool? reached = null;
         if (entry != null && _definition.Situations.TryGetValue(entry.Situation, out var situation) && situation.ConditionSql != null)
         {
-            using var db = await RecordsDatabase.BuildAsync(_lab, report.RecordsFrom, withApp: false, cancellationToken).ConfigureAwait(false);
+            // レポートのセッションと範囲の記録で確かめる（いまの検証環境の記録ではなく）
+            using var db = await RecordsDatabase.BuildAsync(_lab, new Records.RecordStore(sessionDir), report.RecordsFrom, report.RecordsTo, withApp: false, cancellationToken).ConfigureAwait(false);
             var condition = situation.ConditionSql
                 .Replace("{from}", report.RecordsFrom.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
                 .Replace("{to}", report.RecordsTo.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)

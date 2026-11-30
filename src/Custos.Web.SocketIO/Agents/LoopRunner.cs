@@ -203,7 +203,11 @@ public sealed class ClaudeCodeExplorer : IExplorer
             evidence.Add(new TrialEvidence("log", Path.GetRelativePath(_run.Dir, run.TranscriptPath), "エージェントの出力"));
         }
 
-        return new TrialReport(trialId, entry?.Id ?? $"free:{trialId}", _role, "claude-code", _model, "agent", actions, run.Ok ? output["result"]?.ToString() ?? "no_bug" : "no_bug", evidence, $"records:{session}:{from.ToString(CultureInfo.InvariantCulture)}-{to.ToString(CultureInfo.InvariantCulture)}", run.Cost, run.Ok ? output["notes"]?.ToString() ?? string.Empty : "エージェントが動かなかった（未確認）：" + run.Error, users, session, from, to);
+        // 不具合の要約（summary）を notes の先頭に置く。登録簿の題名は notes の先頭から作るので、長い notes の途中に症状が埋もれない
+        var summary = output["summary"]?.ToString();
+        var notes = output["notes"]?.ToString() ?? string.Empty;
+        notes = string.IsNullOrWhiteSpace(summary) ? notes : $"要約：{summary.Trim()}\n{notes}";
+        return new TrialReport(trialId, entry?.Id ?? $"free:{trialId}", _role, "claude-code", _model, "agent", actions, run.Ok ? output["result"]?.ToString() ?? "no_bug" : "no_bug", evidence, $"records:{session}:{from.ToString(CultureInfo.InvariantCulture)}-{to.ToString(CultureInfo.InvariantCulture)}", run.Cost, run.Ok ? notes : "エージェントが動かなかった（未確認）：" + run.Error, users, session, from, to);
     }
 }
 
@@ -237,6 +241,7 @@ public sealed class Fixer
     public async Task<(bool Changed, string Detail)> ProposeAsync(string bugId, string reproduction, CancellationToken cancellationToken)
     {
         var workspace = _lab.Workspace.SandboxWorkspaceDir;
+        string? explanation = null;
         if (_agent == "claude-code")
         {
             var launcher = new ClaudeCodeLauncher(_lab);
@@ -246,6 +251,8 @@ public sealed class Fixer
             {
                 return (false, "修正役が動かなかった：" + run.Error);
             }
+
+            explanation = run.ResultText;
         }
         else
         {
@@ -262,9 +269,27 @@ public sealed class Fixer
             }
         }
 
+        // 新しく作ったファイルも差分に入れる（git diff HEAD は、追跡していないファイルを出さない）
+        await ProcessRunner.RunAsync("git", ["-C", workspace, "add", "-A", "--intent-to-add"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
         var diff = await ProcessRunner.RunAsync("git", ["-C", workspace, "diff", "HEAD", "--stat"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
-        _log($"修正の提案（{bugId}）：{diff.StandardOutput.Trim()}");
-        return (diff.StandardOutput.Trim().Length > 0, diff.StandardOutput.Trim());
+        var stat = diff.StandardOutput.Trim();
+        _log($"修正の提案（{bugId}）：{(stat.Length > 0 ? stat : "変更なし")}");
+        var detail = string.IsNullOrWhiteSpace(explanation) ? stat : $"{stat}\n\n修正役の説明：\n{(explanation.Length > 4000 ? explanation[..4000] + "…" : explanation.Trim())}";
+        return (stat.Length > 0, detail);
+    }
+
+    /// <summary>
+    /// 作業用の複製（サンドボックスの /workspace）を、対象アプリのリポジトリの今の HEAD にそろえ、変更と追跡していないファイルを消す。
+    /// 修正をコミットした後（複製の HEAD は古いままで、次の修正の差分に前の修正が混じる）と、修正の前（前の役の変更を残さない）に使う。
+    /// </summary>
+    public static async Task ResetWorkspaceAsync(Lab.Lab lab, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(lab);
+        var workspace = lab.Workspace.SandboxWorkspaceDir;
+        var fetch = await ProcessRunner.RunAsync("git", ["-C", workspace, "fetch", "--quiet", lab.Workspace.AppRepo, "HEAD"], timeout: TimeSpan.FromMinutes(2), cancellationToken: cancellationToken).ConfigureAwait(false);
+        fetch.EnsureSuccess("作業用の複製を対象アプリの HEAD にそろえる（fetch）");
+        (await ProcessRunner.RunAsync("git", ["-C", workspace, "reset", "--quiet", "--hard", "FETCH_HEAD"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("作業用の複製を対象アプリの HEAD にそろえる（reset）");
+        (await ProcessRunner.RunAsync("git", ["-C", workspace, "clean", "-fdq"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("作業用の複製を対象アプリの HEAD にそろえる（clean）");
     }
 }
 
@@ -308,6 +333,10 @@ public sealed class LoopRunner
         var sandbox = await SandboxWriteCheck.RunAsync(_lab, cancellationToken).ConfigureAwait(false);
         _run.WriteJson("sandbox-write-check.json", sandbox);
         _log($"修正役のサンドボックスから判定器と設定に書き込めないこと：{(sandbox["ok"]?.GetValue<bool>() == true ? "確認した" : "書き込める（問題）")}");
+        if (agent == "claude-code" && sandbox["workspace_writable"]?.GetValue<bool>() != true)
+        {
+            _log("注意：サンドボックスの役から作業用の複製（/workspace）に書き込めない。修正役は直せない");
+        }
         for (var iteration = 1; iteration <= iterations; iteration++)
         {
             _log($"== ループ {iteration}/{iterations}");
@@ -342,16 +371,25 @@ public sealed class LoopRunner
             ledger = LedgerStore.Apply(ledger, withBugs);
             LedgerStore.Save(_lab.Workspace, ledger);
 
+            // 登録簿の ID をレポートのファイルにも書く（custos fix と抜き取りが、不具合からレポートを引けるように。以前は書く前のレポートだけが残った）
+            foreach (var (report, _) in withBugs.Where(w => w.Item1.BugIds.Count > 0))
+            {
+                _run.WriteJson($"trials/{report.TrialId}/report.json", report);
+            }
+
             // 段階1の機械判定（ボットの対局）
             var (_, machine, _) = await new BotPlayRunner(_lab, _run, _log).RunAsync(1, iteration, true, cancellationToken).ConfigureAwait(false);
             var machineRegistered = register(machine, $"custos-bot@{FrameworkInfo.Version}");
             var newBugs = registered.Concat(machineRegistered).Where(r => r.Created).Select(r => r.BugId).Distinct(StringComparer.Ordinal).ToList();
 
-            // 修正役 → コミットの入口
+            // 修正役 → コミットの入口。修正役のサンドボックスから登録簿は見えないので、症状（所見の説明）と、探索役が送った操作を渡す。
+            // 判定の仕組み（どの判定器か、どう判定しているか）は渡さない（第12.6節）
             var fixes = new List<FixResult>();
+            var allFindings = bugFindings.Concat(machine).ToList();
+            var allRegistered = registered.Concat(machineRegistered).ToList();
             foreach (var bug in newBugs)
             {
-                var (changed, detail) = await fixer.ProposeAsync(bug, $"登録簿 {bug} を参照（再現は記録 {Path.GetFileName(_lab.Records.Dir)}）", cancellationToken).ConfigureAwait(false);
+                var (changed, detail) = await fixer.ProposeAsync(bug, Reproduction(bug, allRegistered, allFindings, checkedReports.Select(r => r.Report)), cancellationToken).ConfigureAwait(false);
                 if (!changed)
                 {
                     fixes.Add(new FixResult(bug, false, null, detail));
@@ -370,6 +408,144 @@ public sealed class LoopRunner
         }
 
         return results;
+    }
+
+    /// <summary>修正役に渡す、不具合の症状と再現の手がかり。</summary>
+    public static string Reproduction(string bugId, IEnumerable<(string Fingerprint, string BugId, bool Created)> registered, IReadOnlyList<Finding> findings, IEnumerable<TrialReport> reports)
+    {
+        ArgumentNullException.ThrowIfNull(registered);
+        ArgumentNullException.ThrowIfNull(findings);
+        var reportList = (reports ?? []).ToList();
+        var text = new System.Text.StringBuilder();
+        foreach (var fingerprint in registered.Where(r => r.BugId == bugId).Select(r => r.Fingerprint).Distinct(StringComparer.Ordinal))
+        {
+            foreach (var finding in findings.Where(f => f.Fingerprint == fingerprint).Take(1))
+            {
+                text.AppendLine("- 症状：" + finding.Summary);
+                foreach (var report in reportList.Where(r => r.Result == "bug" && finding.Summary.Contains(r.TargetId, StringComparison.Ordinal)).Take(1))
+                {
+                    text.AppendLine("  探索役が送った操作（利用者、イベント、引数）：" + Json.SerializeCompact(report.Actions.Select(a => new { a.User, a.Event, a.Args })));
+                }
+            }
+        }
+
+        return text.Length == 0 ? $"登録簿の {bugId}（症状の記録が見つからない）" : text.ToString();
+    }
+
+    /// <summary>
+    /// 登録簿の不具合（custos fix）の再現の手がかり：見つけた探索のレポートの notes（症状）と、送った操作。レポートがなければ登録簿の題名と詳細。
+    /// 操作は長いと切り詰める（探索役は数百件の操作を書くことがある）。
+    /// </summary>
+    public static string ReproductionFromReport(string bugId, string? title, string? detail, TrialReport? report, int maxActionsChars = 20_000)
+    {
+        var text = new System.Text.StringBuilder();
+        if (report != null)
+        {
+            text.AppendLine("- 症状（探索役のレポート）：" + report.Notes);
+            var actions = Json.SerializeCompact(report.Actions.Select(a => new { a.User, a.Event, a.Args }));
+            text.AppendLine("  探索役が送った操作（利用者、イベント、引数）：" + (actions.Length > maxActionsChars ? actions[..maxActionsChars] + "…（以降は省略）" : actions));
+        }
+        else if (title != null)
+        {
+            text.AppendLine("- 症状：" + title);
+            if (detail != null)
+            {
+                text.AppendLine("  " + detail);
+            }
+        }
+
+        return text.Length == 0 ? $"登録簿の {bugId}（症状の記録が見つからない）" : text.ToString();
+    }
+
+    /// <summary>
+    /// 修正のコミットの1行目：「fix: 不具合の要約（ID、修正役）」。要約は登録簿の題名から、探索の定型の前置き（「探索で見つかった不具合（…）：」「要約：」）を除き、
+    /// 長ければ切る。題名がなければ「fix: ID の修正（修正役）」（以前は常にこれで、履歴から何を直したか分からなかった）。
+    /// </summary>
+    public static string FixSubject(string bugId, string? title, string agent)
+    {
+        var text = (title ?? string.Empty).Trim();
+        text = System.Text.RegularExpressions.Regex.Replace(text, "^探索で見つかった不具合（[^）]*）：", string.Empty);
+        text = System.Text.RegularExpressions.Regex.Replace(text, "^要約：", string.Empty);
+        text = text.Split('\n')[0].Trim().TrimEnd('…');
+        if (text.StartsWith('【') || text.Length == 0)
+        {
+            return $"fix: {bugId} の修正（修正役 {agent}）";
+        }
+
+        const int max = 72;
+        var head = text.Length > max ? text[..max] + "…" : text;
+        return $"fix: {head}（{bugId}、修正役 {agent}）";
+    }
+
+    /// <summary>
+    /// 登録簿の不具合を見つけた探索のレポートを探す。まず bug_ids にその ID があるもの。なければ（以前のループはレポートのファイルに ID を書いていなかった）、
+    /// 題名「探索で見つかった不具合（確認対象）：…」の確認対象が同じで、結果が bug のレポートのうち、見つかった時刻の前に始まった最後の実行のもの。
+    /// runs は results/runs の実行のディレクトリ。
+    /// </summary>
+    public static TrialReport? FindReportForBug(string runsDir, string bugId, string? title, DateTimeOffset foundAt)
+    {
+        if (!Directory.Exists(runsDir))
+        {
+            return null;
+        }
+
+        var runs = Directory.GetDirectories(runsDir).OrderDescending(StringComparer.Ordinal).ToList();
+        var target = title == null ? null : System.Text.RegularExpressions.Regex.Match(title, "^探索で見つかった不具合（(?<target>[^）]+)）") is { Success: true } m ? m.Groups["target"].Value : null;
+        TrialReport? byTarget = null;
+        foreach (var run in runs)
+        {
+            var trials = Path.Combine(run, "trials");
+            if (!Directory.Exists(trials))
+            {
+                continue;
+            }
+
+            var started = StartedAt(run);
+            foreach (var file in Directory.GetFiles(trials, "report.json", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+            {
+                TrialReport? report;
+                try
+                {
+                    report = System.Text.Json.JsonSerializer.Deserialize<TrialReport>(File.ReadAllText(file), Json.Options);
+                }
+                catch (System.Text.Json.JsonException)
+                {
+                    continue;
+                }
+
+                if (report == null)
+                {
+                    continue;
+                }
+
+                if (report.BugIds.Contains(bugId, StringComparer.Ordinal))
+                {
+                    return report;
+                }
+
+                if (byTarget == null && target != null && report.TargetId == target && report.Result == "bug" && started is { } at && at <= foundAt)
+                {
+                    byTarget = report;
+                }
+            }
+        }
+
+        return byTarget;
+    }
+
+    private static DateTimeOffset? StartedAt(string runDir)
+    {
+        var path = Path.Combine(runDir, "run.json");
+        try
+        {
+            return File.Exists(path) && JsonNode.Parse(File.ReadAllText(path))?["started_at"]?.GetValue<string>() is { } text
+                ? DateTimeOffset.Parse(text, CultureInfo.InvariantCulture)
+                : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
     }
 
     private static int SeverityRank(string severity) => severity switch

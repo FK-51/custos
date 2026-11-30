@@ -29,11 +29,12 @@ public static class CommandTable
         new("scenario run", "scenario run <ファイル>", "シナリオを実行する", ScenarioCommands.RunAsync),
         new("conformance", "conformance [--item A-1,B-2] [--break <壊し方>] [--all-breakage]", "適合テストを実行する", ConformanceCommands.RunAsync),
         new("bug add", "bug add --title <説明> [--found-by setup] [--category ...] [--severity ...]", "不具合を1件登録する（追記だけ）", RegistryCommands.BugAddAsync),
-        new("bug update", "bug update --id <ID,...> [--severity ...] [--category ...] [--duplicate-of <ID>] --reason <理由>", "登録簿の値を直す（履歴が残る）", RegistryCommands.BugUpdateAsync),
+        new("bug update", "bug update --id <ID,...> [--severity ...] [--category ...] [--duplicate-of <ID>] [--withdraw] --reason <理由>", "登録簿の値を直す（履歴が残る）", RegistryCommands.BugUpdateAsync),
         new("bug export", "bug export", "登録簿を検証用リポジトリに書き出す", RegistryCommands.BugExportAsync),
         new("commit", "commit --type <feat|fix|refactor|test|chore> [--bug <ID>] -m <説明> [--repo <dir>] [--sign]", "種類を付けてコミットする", RegistryCommands.CommitAsync),
         new("results list", "results list", "結果の一覧", LabCommands.ResultsListAsync),
         new("results verify", "results verify", "結果の改ざんを検査する（連鎖とハッシュ）", LabCommands.ResultsVerifyAsync),
+        new("results close", "results close --id <ID,...> --reason <理由>", "running のまま残った実行（前のプロセスが封をせずに終わったもの）に、理由を書いて封をする", LabCommands.ResultsCloseAsync),
 
         // 段階1：機械判定
         new("judge", "judge [--scenario <ファイル>]", "汎用の判定と不変条件で、いまの状態を判定する", JudgeCommands.JudgeAsync),
@@ -54,15 +55,19 @@ public static class CommandTable
         new("ledger build", "ledger build", "確認対象の台帳を作る", AgentCommands.LedgerBuildAsync),
         new("explore", "explore [--role explorer|attacker] [--targets N] [--agent scripted|claude-code]", "AIによる探索（台帳から割り当てる）", AgentCommands.ExploreAsync),
         new("loop", "loop [--iterations N] [--agent scripted|claude-code]", "探索・判定・修正のループを回す", AgentCommands.LoopAsync),
+        new("fix", "fix --bug <ID> [--agent scripted|claude-code]", "登録簿の不具合を修正役に直させ、コミットの入口でコミットする", AgentCommands.FixAsync),
         new("hidden run", "hidden run", "隠しシナリオを実行する（リリース判定のときだけ）", AgentCommands.HiddenAsync),
         new("keys init", "keys init [--owner <名前>]", "フレームワークの署名鍵を作る", RegistryCommands.KeysInitAsync),
         new("intake check", "intake check --repo <dir> --base <ref> --head <ref>", "取り込み口の検査", RegistryCommands.IntakeCheckAsync),
 
         // 段階4：校正と統計
-        new("seeds check", "seeds check", "校正用バグの品質チェック（効いているか、自明すぎないか、層の割り当て）", CalibrationCommands.SeedsCheckAsync),
-        new("calibrate", "calibrate [--seeds <ID,...>] [--agent scripted|claude-code]", "校正を実行する（検出率の測定）", CalibrationCommands.CalibrateAsync),
+        new("seeds check", "seeds check [--seeds id,...] [--decks N]", "校正用バグの品質チェック（効いているか、自明すぎないか、層の割り当て）", CalibrationCommands.SeedsCheckAsync),
+        new("seeds author", "seeds author [--agent scripted|claude-code] [--count N] [--seed S] [--paths <前方一致,...>]", "シード作成役で校正用バグを作る（scripted は機械的な変異。使えるものを seeds/ に置く）", CalibrationCommands.SeedsAuthorAsync),
+        new("verifier measure", "verifier measure [--calibration <ID>] [--agent scripted|claude-code]", "検証役の感度を測る（校正の証拠を結論を伏せて判定させる）", CalibrationCommands.VerifierMeasureAsync),
+        new("calibrate", "calibrate [--seeds <ID,...>] [--phases|--stage1] [--agent scripted|claude-code]", "校正を実行する（検出率の測定）", CalibrationCommands.CalibrateAsync),
         new("canary", "canary [--count 3]", "毎ループのカナリア", CalibrationCommands.CanaryAsync),
-        new("sample", "sample [--n N]", "抜き取り検証（ブラインド判定と誤り率の上限）", CalibrationCommands.SampleAsync),
+        new("sample", "sample [--n N] [--agent scripted|claude-code]", "抜き取り検証（ブラインド判定、食い違いの仲裁、誤り率の上限）", CalibrationCommands.SampleAsync),
+        new("sample resolve", "sample resolve --report <試行ID> --decision error|not_error --reason <理由> [--sample <ID>]", "抜き取りの食い違いを人間が決める（第21.5節の4）", CalibrationCommands.SampleResolveAsync),
         new("maturity", "maturity", "成熟度のレベルと個別の数値", CalibrationCommands.MaturityAsync),
         new("release", "release", "リリース判定", CalibrationCommands.ReleaseAsync),
 
