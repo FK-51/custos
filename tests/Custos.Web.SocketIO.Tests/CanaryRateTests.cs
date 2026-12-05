@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Custos.Core.Calibration;
 using Custos.Web.SocketIO.Calibration;
 
 namespace Custos.Web.SocketIO.Tests;
@@ -22,7 +23,7 @@ public sealed class CanaryRateTests : IDisposable
     [Fact]
     public void MissingHistoryHasNoRate()
     {
-        Assert.Null(CanaryRunner.CumulativeRate(Path.Combine(_dir, "none.jsonl")));
+        Assert.Null(CanaryHistory.CumulativeRate(Path.Combine(_dir, "none.jsonl")));
     }
 
     [Fact]
@@ -38,14 +39,14 @@ public sealed class CanaryRateTests : IDisposable
             // 異常の箇所を通らなかった（見逃しではない）
             """{"name":"e","applied":true,"exercised":false,"detected":false}""",
             string.Empty);
-        Assert.Equal(0.5, CanaryRunner.CumulativeRate(path));
+        Assert.Equal(0.5, CanaryHistory.CumulativeRate(path));
     }
 
     [Fact]
     public void OnlyUncountedTrialsHaveNoRate()
     {
         var path = History("""{"name":"e","applied":true,"exercised":false,"detected":false}""");
-        Assert.Null(CanaryRunner.CumulativeRate(path));
+        Assert.Null(CanaryHistory.CumulativeRate(path));
     }
 
     [Fact]
@@ -59,7 +60,7 @@ public sealed class CanaryRateTests : IDisposable
             """{"name":"b","applied":true,"detected":true,"run":"000003-canary"}""",
             """{"name":"a","applied":true,"detected":true,"run":"000004-canary"}""",
             """{"name":"a","applied":true,"detected":false,"run":"000005-canary"}""");
-        Assert.Equal(0.75, CanaryRunner.CumulativeRate(path));
+        Assert.Equal(0.75, CanaryHistory.CumulativeRate(path));
     }
 
     private static readonly string[] LegacyLines =
@@ -82,9 +83,9 @@ public sealed class CanaryRateTests : IDisposable
     {
         var entries = LegacyLines.Select(l => JsonNode.Parse(l) ?? new JsonObject()).ToList();
 
-        Assert.Equal("a b c d e", Names(CanaryRunner.RecentEntries(entries, 3)));
-        Assert.Equal("d e", Names(CanaryRunner.RecentEntries(entries, 1)));
-        Assert.Equal(7, CanaryRunner.RecentEntries(entries, 10).Count);
+        Assert.Equal("a b c d e", Names(CanaryHistory.RecentEntries(entries, 3)));
+        Assert.Equal("d e", Names(CanaryHistory.RecentEntries(entries, 1)));
+        Assert.Equal(7, CanaryHistory.RecentEntries(entries, 10).Count);
     }
 
     private static string Names(IEnumerable<JsonNode> entries) => string.Join(' ', entries.Select(e => e["name"]?.ToString()));
@@ -93,8 +94,8 @@ public sealed class CanaryRateTests : IDisposable
     public void UnknownExercisedIsCounted()
     {
         // 異常の定義が通った回数を数えていない（hits が null）ものは、従来どおり数える
-        Assert.True(CanaryRunner.Counts(JsonNode.Parse("""{"name":"p","applied":true,"detected":false}""") ?? new JsonObject()));
-        Assert.False(CanaryRunner.Counts(JsonNode.Parse("""{"name":"p","applied":true,"exercised":false,"detected":false}""") ?? new JsonObject()));
+        Assert.True(CanaryHistory.Counts(JsonNode.Parse("""{"name":"p","applied":true,"detected":false}""") ?? new JsonObject()));
+        Assert.False(CanaryHistory.Counts(JsonNode.Parse("""{"name":"p","applied":true,"exercised":false,"detected":false}""") ?? new JsonObject()));
     }
 }
 

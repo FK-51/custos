@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
-using Custos.Core.Config;
+using Custos.Core.Calibration;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
@@ -13,143 +13,6 @@ using Custos.Web.SocketIO.Scenarios;
 using Custos.Web.SocketIO.State;
 
 namespace Custos.Web.SocketIO.Calibration;
-
-/// <summary>
-/// 校正用バグ1件（設計書 第19章）。検証用リポジトリの seeds/&lt;ID&gt;/ に、目印のないパッチ（patch.diff）、
-/// 確認用シナリオ（confirm.yaml。探索役には見せない）、対応表（meta.yaml：種類、説明、クラッシュ系か）を置く。
-/// </summary>
-public sealed record SeedDefinition(string Id, string Kind, string Description, string PatchPath, string ConfirmPath, bool Crash, string? Origin);
-
-/// <summary>品質チェックの結果（第19.5節）と層（第19.11節）。</summary>
-public sealed record SeedCheckResult(string Id, bool Applies, bool Effective, bool Trivial, string Reach, string Visibility, string Detail, long? RngSeed = null)
-{
-    /// <summary>層（到達の難しさ × 目立ち度）。</summary>
-    public string Layer => $"{Reach}{Visibility}";
-
-    /// <summary>使えるか（効いていて、自明すぎない）。</summary>
-    public bool Usable => Applies && Effective && !Trivial;
-}
-
-/// <summary>校正用バグの置き場所と使用済みの記録（第19.8節）。</summary>
-public static class SeedStore
-{
-    /// <summary>読む。</summary>
-    public static IReadOnlyList<SeedDefinition> Load(Workspace workspace)
-    {
-        ArgumentNullException.ThrowIfNull(workspace);
-        var root = Path.Combine(workspace.VerifyRepo, "seeds");
-        var list = new List<SeedDefinition>();
-        if (!Directory.Exists(root))
-        {
-            return list;
-        }
-
-        foreach (var dir in Directory.GetDirectories(root).Order(StringComparer.Ordinal))
-        {
-            var meta = Path.Combine(dir, "meta.yaml");
-            if (!File.Exists(meta))
-            {
-                continue;
-            }
-
-            var errors = new ConfigErrors();
-            var node = YamlDocument.Parse(File.ReadAllText(meta), Path.GetFileName(dir) + "/meta.yaml", errors);
-            var json = node == null ? null : Scenario.ToJson(node) as JsonObject;
-            if (json == null || errors.Any)
-            {
-                throw new CustosException($"{dir}/meta.yaml を読めません：{string.Join("; ", errors.Items)}");
-            }
-
-            list.Add(new SeedDefinition(
-                Path.GetFileName(dir),
-                json["kind"]?.ToString() ?? "unknown",
-                json["description"]?.ToString() ?? string.Empty,
-                Path.Combine(dir, "patch.diff"),
-                Path.Combine(dir, json["confirm"]?.ToString() ?? "confirm.yaml"),
-                json["crash"]?.GetValue<bool>() == true,
-                json["origin"]?.ToString()));
-        }
-
-        return list;
-    }
-
-    private static string UsedPath(Workspace workspace) => Path.Combine(workspace.DataDir, "calibration", "used.json");
-
-    /// <summary>品質チェックの結果の置き場所（data/calibration/seeds-check.json。校正が層の割り当てに使う）。</summary>
-    public static string ChecksPath(Workspace workspace)
-    {
-        ArgumentNullException.ThrowIfNull(workspace);
-        return Path.Combine(workspace.DataDir, "calibration", "seeds-check.json");
-    }
-
-    /// <summary>
-    /// 品質チェックの結果を ID ごとに足し合わせて保存する（同じ ID は新しい結果で置き換える）。以前は最後に実行した分で上書きしていたので、
-    /// 一部の校正用バグだけを確かめ直すと、ほかの校正用バグの層が校正で「unknown」になっていた。
-    /// </summary>
-    public static IReadOnlyList<SeedCheckResult> SaveChecks(string path, IReadOnlyList<SeedCheckResult> results)
-    {
-        ArgumentNullException.ThrowIfNull(path);
-        ArgumentNullException.ThrowIfNull(results);
-        var merged = LoadChecks(path).ToDictionary(c => c.Id, StringComparer.Ordinal);
-        foreach (var result in results)
-        {
-            merged[result.Id] = result;
-        }
-
-        var list = merged.Values.OrderBy(c => c.Id, StringComparer.Ordinal).ToList();
-        Directory.CreateDirectory(Path.GetDirectoryName(path) ?? ".");
-        File.WriteAllText(path, Json.Serialize(list));
-        return list;
-    }
-
-    /// <summary>品質チェックの結果を読む（なければ空）。</summary>
-    public static IReadOnlyList<SeedCheckResult> LoadChecks(string path)
-    {
-        ArgumentNullException.ThrowIfNull(path);
-        return File.Exists(path) ? System.Text.Json.JsonSerializer.Deserialize<List<SeedCheckResult>>(File.ReadAllText(path), Json.Options) ?? [] : [];
-    }
-
-    /// <summary>使用済みの ID。</summary>
-    public static HashSet<string> Used(Workspace workspace)
-    {
-        var path = UsedPath(workspace);
-        return File.Exists(path) ? (JsonNode.Parse(File.ReadAllText(path)) as JsonArray ?? []).Select(n => n?.ToString() ?? string.Empty).ToHashSet(StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
-    }
-
-    /// <summary>使用済みにする（再利用しない）。</summary>
-    public static void MarkUsed(Workspace workspace, IEnumerable<string> ids)
-    {
-        var used = Used(workspace);
-        used.UnionWith(ids);
-        var path = UsedPath(workspace);
-        Directory.CreateDirectory(Path.GetDirectoryName(path) ?? workspace.DataDir);
-        File.WriteAllText(path, new JsonArray(used.Order(StringComparer.Ordinal).Select(u => (JsonNode?)JsonValue.Create(u)).ToArray()).ToJsonString());
-    }
-
-    /// <summary>パッチを当てた複製を作り、コミットする（イメージのタグが変わるように）。返り値は複製のディレクトリ。</summary>
-    public static async Task<string> PrepareCloneAsync(Workspace workspace, IReadOnlyList<SeedDefinition> seeds, string name, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(workspace);
-        ArgumentNullException.ThrowIfNull(seeds);
-        var dir = Path.Combine(workspace.DataDir, "calibration", "builds", name);
-        if (Directory.Exists(dir))
-        {
-            Directory.Delete(dir, recursive: true);
-        }
-
-        Directory.CreateDirectory(Path.GetDirectoryName(dir) ?? workspace.DataDir);
-        (await ProcessRunner.RunAsync("git", ["clone", "--quiet", "--no-hardlinks", workspace.AppRepo, dir], timeout: TimeSpan.FromMinutes(5), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("校正用の複製");
-        await ProcessRunner.RunAsync("git", ["-C", dir, "remote", "remove", "origin"], timeout: TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
-        foreach (var seed in seeds)
-        {
-            (await ProcessRunner.RunAsync("git", ["-C", dir, "apply", "--index", seed.PatchPath], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess($"校正用バグ {seed.Id} のパッチ");
-        }
-
-        // コミットのメッセージにもバグの ID や目印を書かない（第19.4節）
-        (await ProcessRunner.RunAsync("git", ["-C", dir, "-c", "user.name=custos", "-c", "user.email=custos@localhost", "commit", "--quiet", "-m", "update"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("校正用の複製のコミット");
-        return dir;
-    }
-}
 
 /// <summary>
 /// 校正用バグの品質チェック（第19.5節）と層の自動割り当て（第19.11節）。
@@ -328,12 +191,6 @@ public sealed class SeedChecker
     }
 }
 
-/// <summary>層ごとの検出率（第7章、第19.6節、第19.11節）。</summary>
-public sealed record LayerDetection(string Layer, int Seeded, int Detected, double Rate, double Lower, double Upper, bool Estimable);
-
-/// <summary>校正の結果。</summary>
-public sealed record CalibrationResult(string Id, DateTimeOffset At, IReadOnlyList<string> Seeds, IReadOnlyList<string> Detected, IReadOnlyList<LayerDetection> Layers, double? OverallLower, int RealBugs, double? ResidualUpper, string Basis);
-
 /// <summary>
 /// 校正（第7章「バグ埋め込みによる検出率の測定」）。校正用ビルド（パッチを当てた、配備できないビルド）で、
 /// 探索（段階1の機械判定と、探索役のループ）を回し、仕込んだバグのうち見つかった割合を層ごとに出す。
@@ -426,12 +283,6 @@ public sealed class Calibrator
         return result;
     }
 }
-
-/// <summary>
-/// カナリア1件の結果。Exercised は、異常の箇所を実際に通ったか（テスト用APIの hits。分からなければ null）。
-/// 通らなかった試行は見逃しではないので、検出率に数えない。
-/// </summary>
-public sealed record CanaryResult(string Name, string Method, bool Applied, bool Detected, string Detail, bool? Exercised = null, int Games = 0);
 
 /// <summary>
 /// 毎ループのカナリア（第7.3節、第19.7節）。3〜5個を有効にし、すべて見つかるかを確かめる（死活監視）。
@@ -578,74 +429,7 @@ public sealed class CanaryRunner
         }
 
         _run.WriteJson("canaries.json", results);
-        return (results, CumulativeRate(history) ?? 0);
-    }
-
-    /// <summary>
-    /// 検出率に数える試行か。数えないもの：異常が有効にならなかった（applied=false）、
-    /// 異常の箇所を通らなかった（exercised=false）、後からフレームワークの誤りが分かり判定が当てにならない（excluded=true。note に理由）。
-    /// </summary>
-    public static bool Counts(JsonNode entry)
-    {
-        ArgumentNullException.ThrowIfNull(entry);
-        return entry["applied"]?.GetValue<bool>() != false && entry["exercised"]?.GetValue<bool>() != false && entry["excluded"]?.GetValue<bool>() != true;
-    }
-
-    /// <summary>
-    /// 検出率に数える、直近のカナリアの実行の回数（2026-11-28 利用者の決定）。以前は全履歴の累積で、判定器が足りなかった頃
-    /// （参照モデルがなかった頃）の見逃しが、判定器を足した後も検出率を下げ続けた。
-    /// </summary>
-    public const int RecentRuns = 3;
-
-    /// <summary>
-    /// 直近 <see cref="RecentRuns"/> 回の実行の検出率（data/calibration/canaries.jsonl）。数える試行がなければ null。
-    /// カナリアの表示・成熟度・リリース判定で同じものを使う。
-    /// </summary>
-    public static double? CumulativeRate(string historyPath)
-    {
-        if (!File.Exists(historyPath))
-        {
-            return null;
-        }
-
-        var entries = File.ReadAllLines(historyPath).Where(l => l.Trim().Length > 0).Select(l => JsonNode.Parse(l)).OfType<JsonNode>().ToList();
-        var counted = RecentEntries(entries, RecentRuns).Where(Counts).ToList();
-        return counted.Count == 0 ? null : (double)counted.Count(n => n["detected"]?.GetValue<bool>() == true) / counted.Count;
-    }
-
-    /// <summary>
-    /// 直近 runs 回の実行の記録（数えない試行も含む）。実行の区切りは、記録の run（実行の ID）が変わったところ。
-    /// run のない以前の記録は、同じカナリアが2度目に出たところ（1回の実行では同じカナリアを2度使わない）か、30分以上空いたところで区切る。
-    /// </summary>
-    public static IReadOnlyList<JsonNode> RecentEntries(IReadOnlyList<JsonNode> entries, int runs)
-    {
-        ArgumentNullException.ThrowIfNull(entries);
-        var groups = new List<List<JsonNode>>();
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        string? currentRun = null;
-        DateTimeOffset? last = null;
-        foreach (var entry in entries)
-        {
-            var run = entry["run"]?.ToString();
-            var name = entry["name"]?.ToString() ?? string.Empty;
-            DateTimeOffset? at = DateTimeOffset.TryParse(entry["at"]?.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var t) ? t : null;
-            var boundary = groups.Count == 0
-                || (run != null || currentRun != null
-                    ? !string.Equals(run, currentRun, StringComparison.Ordinal)
-                    : names.Contains(name) || (at is { } a && last is { } l && a - l > TimeSpan.FromMinutes(30)));
-            if (boundary)
-            {
-                groups.Add([]);
-                names.Clear();
-            }
-
-            groups[^1].Add(entry);
-            names.Add(name);
-            currentRun = run;
-            last = at ?? last;
-        }
-
-        return groups.Skip(Math.Max(0, groups.Count - runs)).SelectMany(g => g).ToList();
+        return (results, CanaryHistory.CumulativeRate(history) ?? 0);
     }
 
     /// <summary>異常を入れずに1対局を回し、出た所見（網羅の不足を除く）の指紋を返す。</summary>

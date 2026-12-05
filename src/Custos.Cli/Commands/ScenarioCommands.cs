@@ -1,7 +1,6 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Scenarios;
 
 namespace Custos.Cli.Commands;
 
@@ -21,9 +20,9 @@ public static class ScenarioCommands
         }
 
         var scenario = Scenario.Load(file);
+        var environment = context.Environment;
         var run = context.Results.Begin("scenario", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["scenario"] = scenario.Name });
-        var runner = new ScenarioRunner(context.Lab, run, CliContext.Log);
-        var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
+        var result = await environment.RunScenarioAsync(run, scenario, cancellationToken).ConfigureAwait(false);
         run.WriteJson("scenario-result.json", result);
         run.WriteText("scenario.yaml", scenario.ToYaml());
         run.Seal(result.Ok ? "passed" : "failed");

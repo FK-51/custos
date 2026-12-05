@@ -4,7 +4,7 @@ using Custos.Core.Config;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Agents;
+namespace Custos.Core.Agents;
 
 /// <summary>状況の型（状態に対する条件として書く。設計書 第21.10節）。</summary>
 public sealed record SituationType(string Name, string Description, string? ConditionSql);
