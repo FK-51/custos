@@ -3,8 +3,6 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Custos.Core.Conformance;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Conformance;
-using Custos.Web.SocketIO.Lab;
 
 namespace Custos.Cli.Commands;
 
@@ -28,7 +26,7 @@ public static class ConformanceCommands
         var selected = (args.Get("item") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
         if (breakage.Count > 0 && selected.Count == 0)
         {
-            selected = breakage.SelectMany(b => WebConformance.BreakageExpectations.TryGetValue(b, out var items) ? items : []).ToHashSet(StringComparer.Ordinal);
+            selected = breakage.SelectMany(b => context.Conformance.BreakageExpectations.TryGetValue(b, out var items) ? items : []).ToHashSet(StringComparer.Ordinal);
         }
 
         var stage = args.Get("stage");
@@ -37,7 +35,7 @@ public static class ConformanceCommands
             selected = StageItems(stage);
         }
 
-        await EnsureEnvironmentAsync(context, breakage, cancellationToken).ConfigureAwait(false);
+        await context.Conformance.PrepareAsync(breakage, cancellationToken).ConfigureAwait(false);
         var report = await RunItemsAsync(context, breakage, selected, cancellationToken).ConfigureAwait(false);
         CliContext.Out(ConformanceRunner.Summarize(report));
         if (selected.Count > 0)
@@ -62,38 +60,23 @@ public static class ConformanceCommands
 
     private static async Task<ConformanceReport> RunItemsAsync(CliContext context, IReadOnlySet<string> breakage, IReadOnlySet<string> selected, CancellationToken cancellationToken)
     {
+        var suite = context.Conformance;
+        var running = context.Running;
         var labels = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["breakage"] = string.Join(",", breakage.Order(StringComparer.Ordinal)),
-            ["app_image"] = context.Lab.State.AppImage,
-            ["session"] = context.Lab.State.SessionId,
+            ["app_image"] = running.AppImage,
+            ["session"] = running.SessionId,
         };
         var run = context.Results.Begin("conformance", context.Config.Hash, context.Config.FileHashes, labels);
         var conformance = new ConformanceContext(run, context.Config, context.Workspace, breakage);
-        conformance.Add(context.Lab);
-        var report = await ConformanceRunner.RunAsync(conformance, WebConformance.Items(), selected, CliContext.Log, cancellationToken).ConfigureAwait(false);
+        suite.Attach(conformance);
+        var report = await ConformanceRunner.RunAsync(conformance, suite.Items(), selected, CliContext.Log, cancellationToken).ConfigureAwait(false);
         var maturity = Custos.Core.Maturity.MaturityCalculator.Compute(context.Config, report, null);
         run.WriteJson("maturity.json", maturity);
         run.Seal(report.RequiredAllPassed ? "passed" : "failed");
         CliContext.Log($"結果：{run.Dir}");
         return report;
-    }
-
-    /// <summary>壊し方に合わせて環境を作り直す（ネットワークやマウントを変える壊し方だけ）。</summary>
-    private static async Task EnsureEnvironmentAsync(CliContext context, IReadOnlySet<string> breakage, CancellationToken cancellationToken)
-    {
-        var lab = context.Lab;
-        var needed = breakage.Where(b => ComposeWriter.Breaks.NeedRecreate.Contains(b)).Order(StringComparer.Ordinal).ToList();
-        var current = lab.HasState ? lab.State.Breakage.Where(b => ComposeWriter.Breaks.NeedRecreate.Contains(b)).Order(StringComparer.Ordinal).ToList() : null;
-        if (current != null && current.SequenceEqual(needed, StringComparer.Ordinal))
-        {
-            return;
-        }
-
-        var build = lab.HasState ? lab.State.BuildKind : "production";
-        var profile = lab.HasState ? lab.State.Profile : null;
-        CliContext.Log(needed.Count > 0 ? $"壊し方（{string.Join(", ", needed)}）に合わせて環境を作り直します" : "通常の環境に作り直します");
-        await lab.UpAsync(new UpOptions(build, needed.ToHashSet(StringComparer.Ordinal), profile, false, false), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>わざと壊す確認をすべて行う（指示書 第5.2節）。</summary>
@@ -102,7 +85,7 @@ public static class ConformanceCommands
         var rows = new JsonArray();
         var allDetected = true;
         var only = (args.Get("break") ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
-        foreach (var (breakage, expected) in WebConformance.BreakageExpectations)
+        foreach (var (breakage, expected) in context.Conformance.BreakageExpectations)
         {
             if (only.Count > 0 && !only.Contains(breakage))
             {
@@ -111,7 +94,7 @@ public static class ConformanceCommands
 
             CliContext.Log($"== わざと壊す：{breakage}（不合格になるべき項目：{string.Join(", ", expected)}）");
             var set = new HashSet<string>(StringComparer.Ordinal) { breakage };
-            await EnsureEnvironmentAsync(context, set, cancellationToken).ConfigureAwait(false);
+            await context.Conformance.PrepareAsync(set, cancellationToken).ConfigureAwait(false);
             var report = await RunItemsAsync(context, set, expected.ToHashSet(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
             var verdicts = new JsonObject();
             var detected = true;
@@ -130,7 +113,7 @@ public static class ConformanceCommands
         }
 
         // 元の環境に戻す
-        await EnsureEnvironmentAsync(context, new HashSet<string>(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
+        await context.Conformance.PrepareAsync(new HashSet<string>(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
         var run = context.Results.Begin("breakage", context.Config.Hash, context.Config.FileHashes);
         run.WriteJson("breakage.json", rows);
         var markdown = new StringBuilder();

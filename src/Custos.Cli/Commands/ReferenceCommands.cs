@@ -1,5 +1,4 @@
 using System.Globalization;
-using Custos.Web.SocketIO.Repro;
 
 namespace Custos.Cli.Commands;
 
@@ -11,8 +10,9 @@ public static class ReferenceCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
+        var judging = context.Judging;
         var run = context.Results.Begin("reference", context.Config.Hash, context.Config.FileHashes);
-        var (summary, findings) = await new ReferenceHarness(context.Lab, run, CliContext.Log).RunAsync(args.Get("game"), cancellationToken).ConfigureAwait(false);
+        var (summary, findings) = await judging.ReferenceAsync(run, args.Get("game"), cancellationToken).ConfigureAwait(false);
         var text = string.Create(CultureInfo.InvariantCulture, $"参照モデル {summary["model_version"]}：対局 {summary["games"]}、比べた写し {summary["compared"]}、未検証の区間 {summary["unverified_spans"]}、対応しているカード {summary["supported_cards"]}/10、食い違い {summary["mismatches"]}");
         return JudgeCommands.Finish(context, run, "reference", findings, text, false);
     }

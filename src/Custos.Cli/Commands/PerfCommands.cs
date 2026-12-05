@@ -1,10 +1,9 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Custos.Core.Adapters;
 using Custos.Core.Util;
 using Custos.Statistics.Performance;
-using Custos.Web.SocketIO.Lab;
-using Custos.Web.SocketIO.Performance;
 
 namespace Custos.Cli.Commands;
 
@@ -16,28 +15,31 @@ public static class PerfCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
+        var performance = context.Performance;
         await EnsureProfileAsync(context, args.Get("profile"), cancellationToken).ConfigureAwait(false);
-        var run = context.Results.Begin("perf", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["app_image"] = context.Lab.State.AppImage, ["profile"] = context.Lab.State.Profile ?? "none" });
+        var running = context.Running;
+        var run = context.Results.Begin("perf", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["app_image"] = running.AppImage, ["profile"] = running.Profile ?? "none" });
         var runs = (int)args.Number("runs", 5);
-        var (valid, all, environmentProblem) = await PerfRunner.SeriesAsync(context.Lab, runs, (int)args.Number("games", 20), (int)args.Number("concurrency", 5), (int)args.Number("seed", 1), run, "series", cancellationToken).ConfigureAwait(false);
-        var p99 = valid.Select(v => v.P99Ms).ToList();
+        var series = await performance.SeriesAsync(run, runs, (int)args.Number("games", 20), (int)args.Number("concurrency", 5), (int)args.Number("seed", 1), cancellationToken).ConfigureAwait(false);
+        var p99 = series.P99Ms;
+        var environmentProblem = series.EnvironmentProblem;
         var summary = new JsonObject
         {
-            ["app_image"] = context.Lab.State.AppImage,
-            ["profile"] = context.Lab.State.Profile,
-            ["valid_runs"] = valid.Count,
-            ["all_runs"] = all.Count,
+            ["app_image"] = running.AppImage,
+            ["profile"] = running.Profile,
+            ["valid_runs"] = series.ValidRuns,
+            ["all_runs"] = series.AllRuns,
             ["environment_problem"] = environmentProblem,
             ["p99_ms"] = new JsonArray(p99.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
             ["p99_median_ms"] = p99.Count == 0 ? null : Descriptive.Median(p99), // Percentile の q は 0〜1（以前は 50 を渡して例外で落ちていた）
             ["cv"] = p99.Count < 2 ? null : Descriptive.CoefficientOfVariation(p99),
-            ["error_rate_max"] = valid.Count == 0 ? null : valid.Max(v => v.ErrorRate),
-            ["memory_growth"] = valid.Count == 0 ? null : valid.Max(v => v.AppMemoryBeforeMb > 0 ? v.AppMemoryAfterMb / v.AppMemoryBeforeMb : 1),
-            ["invalid_reasons"] = new JsonArray(all.Where(m => m.State == MeasurementState.Invalid).SelectMany(m => m.Reasons).Distinct(StringComparer.Ordinal).Select(r => (JsonNode?)JsonValue.Create(r)).ToArray()),
-            ["slo_violations"] = all.Count(m => m.State == MeasurementState.SloViolation),
+            ["error_rate_max"] = series.ErrorRateMax,
+            ["memory_growth"] = series.MemoryGrowth,
+            ["invalid_reasons"] = new JsonArray(series.InvalidReasons.Select(r => (JsonNode?)JsonValue.Create(r)).ToArray()),
+            ["slo_violations"] = series.SloViolations,
         };
         run.WriteJson("perf.json", summary);
-        var text = string.Create(CultureInfo.InvariantCulture, $"計測：有効 {valid.Count}/{all.Count} 回{(environmentProblem ? "（3回続けて無効：環境の問題）" : string.Empty)}。着手の反映の99パーセンタイル（中央値）{summary["p99_median_ms"]} ms、変動係数 {summary["cv"]}、エラー率の最大 {summary["error_rate_max"]}、SLO 違反 {summary["slo_violations"]} 回");
+        var text = string.Create(CultureInfo.InvariantCulture, $"計測：有効 {series.ValidRuns}/{series.AllRuns} 回{(environmentProblem ? "（3回続けて無効：環境の問題）" : string.Empty)}。着手の反映の99パーセンタイル（中央値）{summary["p99_median_ms"]} ms、変動係数 {summary["cv"]}、エラー率の最大 {summary["error_rate_max"]}、SLO 違反 {summary["slo_violations"]} 回");
         run.WriteText("perf.md", text);
         run.Seal(environmentProblem ? "failed" : "passed");
         CliContext.Out(text);
@@ -85,9 +87,10 @@ public static class PerfCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
+        var performance = context.Performance;
         await EnsureProfileAsync(context, args.Get("profile"), cancellationToken).ConfigureAwait(false);
         var run = context.Results.Begin("perf-capacity", context.Config.Hash, context.Config.FileHashes);
-        var result = await PerfRunner.CapacityAsync(context.Lab, run, (int)args.Number("max", 64), cancellationToken).ConfigureAwait(false);
+        var result = await performance.CapacityAsync(run, (int)args.Number("max", 64), cancellationToken).ConfigureAwait(false);
         run.WriteJson("capacity.json", result);
         var text = string.Create(CultureInfo.InvariantCulture, $"容量：同時 {result["capacity_concurrent_games"]} 対局まで基準（{result["slo_ms"]} ms）を守れた。限界の要因：{result["bottleneck"]}");
         run.WriteText("capacity.md", text);
@@ -99,13 +102,19 @@ public static class PerfCommands
     /// <summary>プロファイルを指定したら、その構成で起動し直す。</summary>
     private static async Task EnsureProfileAsync(CliContext context, string? profile, CancellationToken cancellationToken)
     {
-        if (profile == null || (context.Lab.HasState && context.Lab.State.Profile == profile))
+        if (profile == null)
         {
             return;
         }
 
-        var build = context.Lab.HasState ? context.Lab.State.BuildKind : "production";
-        await context.Lab.UpAsync(new UpOptions(build, new HashSet<string>(StringComparer.Ordinal), profile, false, false), cancellationToken).ConfigureAwait(false);
+        var current = context.Environment.Current;
+        if (current != null && current.Profile == profile)
+        {
+            return;
+        }
+
+        var build = current?.BuildKind ?? "production";
+        await context.Environment.UpAsync(new EnvironmentOptions(build, new HashSet<string>(StringComparer.Ordinal), profile, false, false), cancellationToken).ConfigureAwait(false);
     }
 
     private static List<double> ReadSeries(CliContext context, string id)

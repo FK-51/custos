@@ -1,50 +1,11 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
+using Custos.Core.Agents;
 using Custos.Core.Util;
 using Custos.SocketIO.Wire;
 using Custos.Web.SocketIO.Judges;
 
 namespace Custos.Web.SocketIO.Agents;
-
-/// <summary>レポートの「試した操作」1件。</summary>
-public sealed record TrialAction(string User, string Event, JsonArray Args, string? Note = null);
-
-/// <summary>レポートの証拠1件（ログ、スクリーンショット、通信記録）。path は結果のディレクトリからの相対パス。</summary>
-public sealed record TrialEvidence(string Kind, string Path, string Description);
-
-/// <summary>レポートのコスト（AIの利用料、時間）。</summary>
-public sealed record TrialCost(double Usd, double Seconds, long? InputTokens, long? OutputTokens);
-
-/// <summary>
-/// 探索のレポートの標準形式（設計書 第12.4節）。自由文は notes だけ。
-/// records_session、records_from、records_to は、この試行の通信の記録の範囲（再生と、手順の照合に使う）。
-/// </summary>
-public sealed record TrialReport(
-    string TrialId,
-    string TargetId,
-    string Role,
-    string Agent,
-    string? Model,
-    string Scenario,
-    IReadOnlyList<TrialAction> Actions,
-    string Result,
-    IReadOnlyList<TrialEvidence> Evidence,
-    string ReplayId,
-    TrialCost Cost,
-    string Notes,
-    IReadOnlyDictionary<string, string> Users,
-    string RecordsSession,
-    long RecordsFrom,
-    long RecordsTo)
-{
-    /// <summary>登録簿に入ったバグの ID（フレームワークが記入する）。</summary>
-    [JsonPropertyName("bug_ids")]
-    public IReadOnlyList<string> BugIds { get; init; } = [];
-}
-
-/// <summary>機械チェックの結果（第21.5節の1）。</summary>
-public sealed record ReportCheck(string TrialId, bool Valid, IReadOnlyList<string> Problems, int StepsMatched, int StepsClaimed, bool? SituationReached, int EvidenceValid);
 
 /// <summary>
 /// レポートの機械チェック（設計書 第21.1節「手順の不一致」、第21.5節）。全件を自動で確認する。
@@ -54,7 +15,7 @@ public sealed record ReportCheck(string TrialId, bool Valid, IReadOnlyList<strin
 /// - 状況：状況の型に条件があれば、記録の範囲で本当にその状況に到達したか
 /// - 再生ID：記録のセッションと範囲を指しているか
 /// </summary>
-public sealed class ReportChecker
+public sealed class ReportChecker : IReportChecker
 {
     private readonly Lab.Lab _lab;
     private readonly LedgerDefinition _definition;

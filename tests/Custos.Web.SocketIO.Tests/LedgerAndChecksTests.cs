@@ -1,4 +1,4 @@
-using Custos.Web.SocketIO.Agents;
+using Custos.Core.Agents;
 using Custos.Web.SocketIO.Probes;
 
 namespace Custos.Web.SocketIO.Tests;
