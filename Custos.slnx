@@ -15,6 +15,7 @@
     <Project Path="src/Custos.Web.SocketIO/Custos.Web.SocketIO.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Custos.Cli.Tests/Custos.Cli.Tests.csproj" />
     <Project Path="tests/Custos.Core.Tests/Custos.Core.Tests.csproj" />
     <Project Path="tests/Custos.Registry.Tests/Custos.Registry.Tests.csproj" />
     <Project Path="tests/Custos.Statistics.Tests/Custos.Statistics.Tests.csproj" />
