@@ -1,20 +1,19 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Custos.Core.Adapters;
 using Custos.Core.Config;
 using Custos.Core.Results;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Docker;
 
 namespace Custos.Cli;
 
-/// <summary>コマンドの実行に必要なもの（場所、設定、Docker、検証環境、結果の保存先）。</summary>
+/// <summary>コマンドの実行に必要なもの（場所、設定、プラットフォームアダプタ、結果の保存先）。</summary>
 public sealed class CliContext : IAsyncDisposable
 {
     private readonly CliArgs _args;
     private Workspace? _workspace;
     private ConfigLoadResult? _config;
-    private DockerCli? _docker;
-    private Web.SocketIO.Lab.Lab? _lab;
+    private IPlatformAdapter? _adapter;
 
     /// <summary>作る。</summary>
     public CliContext(CliArgs args)
@@ -31,11 +30,32 @@ public sealed class CliContext : IAsyncDisposable
     /// <summary>誤りのない設定。誤りがあれば例外。</summary>
     public ConfigSet Config => ConfigResult.Require();
 
-    /// <summary>Docker。</summary>
-    public DockerCli Docker => _docker ??= new DockerCli(Workspace.DockerConfigDir, _args.Get("docker-host") ?? DefaultDockerHost());
+    /// <summary>プラットフォームアダプタ（app.yaml の adapter で選ぶ。初めて使うときに作る）。</summary>
+    public IPlatformAdapter Adapter => _adapter ??= AdapterCatalog.Create(Config.App.Adapter, Workspace, Config, _args.Get("docker-host"), Log);
 
     /// <summary>検証環境。</summary>
-    public Web.SocketIO.Lab.Lab Lab => _lab ??= new Web.SocketIO.Lab.Lab(Workspace, Config, Docker, Log);
+    public IVerificationEnvironment Environment => Adapter.Environment;
+
+    /// <summary>起動中の検証環境。起動していなければ例外。</summary>
+    public EnvironmentInfo Running => Environment.Current ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
+
+    /// <summary>適合テスト。</summary>
+    public IConformanceSuite Conformance => Adapter.Conformance;
+
+    /// <summary>段階1の機械判定。アダプタが対応していなければ例外。</summary>
+    public IMachineJudging Judging => Adapter.Judging ?? throw Unsupported("段階1の機械判定");
+
+    /// <summary>段階2の再現性。アダプタが対応していなければ例外。</summary>
+    public IReproduction Reproduction => Adapter.Reproduction ?? throw Unsupported("段階2の再現性");
+
+    /// <summary>段階3の AI の役。アダプタが対応していなければ例外。</summary>
+    public IAgentRoles Agents => Adapter.Agents ?? throw Unsupported("段階3の AI の役");
+
+    /// <summary>段階4の校正。アダプタが対応していなければ例外。</summary>
+    public ICalibration Calibration => Adapter.Calibration ?? throw Unsupported("段階4の校正");
+
+    /// <summary>段階5の性能。アダプタが対応していなければ例外。</summary>
+    public IPerformance Performance => Adapter.Performance ?? throw Unsupported("段階5の性能");
 
     /// <summary>結果の保存先。</summary>
     public RunStore Results => new(Workspace.ResultsDir);
@@ -53,25 +73,14 @@ public sealed class CliContext : IAsyncDisposable
     public static void OutJson(JsonNode? node) =>
         Console.Out.WriteLine(node?.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) ?? "null");
 
-    /// <summary>colima の custos プロファイルのソケット（環境変数 DOCKER_HOST がなければ）。</summary>
-    private static string? DefaultDockerHost()
-    {
-        var env = Environment.GetEnvironmentVariable("DOCKER_HOST");
-        if (!string.IsNullOrEmpty(env))
-        {
-            return env;
-        }
-
-        var colima = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".colima", "custos", "docker.sock");
-        return File.Exists(colima) ? "unix://" + colima : null;
-    }
-
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (_lab != null)
+        if (_adapter != null)
         {
-            await _lab.DisposeAsync().ConfigureAwait(false);
+            await _adapter.DisposeAsync().ConfigureAwait(false);
         }
     }
+
+    private CustosException Unsupported(string capability) => new($"アダプタ {Adapter.Name} は{capability}に対応していません（app.yaml の adapter）");
 }

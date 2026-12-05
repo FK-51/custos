@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using Custos.Core.Adapters;
 using Custos.Core.Config;
 using Custos.Core.Util;
 using Custos.Web.SocketIO.Docker;
@@ -17,19 +18,6 @@ public sealed record UpOptions(
     bool Rebuild,
     bool Egress,
     string? AppRepoOverride = null);
-
-/// <summary>スナップショットの情報。</summary>
-public sealed record SnapshotInfo(
-    string Name,
-    string Path,
-    DateTimeOffset CreatedAt,
-    string SessionId,
-    string AppImage,
-    IReadOnlyDictionary<string, long> Tables,
-    IReadOnlyDictionary<string, string> Content);
-
-/// <summary>完了待ちの結果。</summary>
-public sealed record SettleResult(bool Settled, double WaitedMs, string Detail, long LastSeq);
 
 /// <summary>
 /// 検証環境（ローカル検証、設計書 第16.2節）。起動、片付け、健康確認、スナップショット、リセット、完了待ち、部品との接続を持つ。

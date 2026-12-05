@@ -8,9 +8,6 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Registry;
 using Custos.Registry.Bugs;
-using Custos.Web.SocketIO.Judges;
-using Custos.Web.SocketIO.Probes;
-using Custos.Web.SocketIO.Scenarios;
 
 namespace Custos.Cli.Commands;
 
@@ -25,26 +22,12 @@ public static class JudgeCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
-        var lab = context.Lab;
+        var judging = context.Judging;
         var run = context.Results.Begin("judge", context.Config.Hash, context.Config.FileHashes);
         var since = args.Number("since", 0);
-        var baseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false) with { RecordsSeq = since };
-        if (since == 0)
-        {
-            baseline = baseline with { RecordsSeq = 0 };
-        }
-
-        if (args.Get("scenario") is { } file)
-        {
-            baseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false);
-            var result = await new ScenarioRunner(lab, run, CliContext.Log).RunAsync(Scenario.Load(ResolveScenario(context, file)), cancellationToken).ConfigureAwait(false);
-            run.WriteJson("scenario.json", JsonNode.Parse(Json.SerializeCompact(result)));
-            await lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
-        }
-
-        var reports = await JudgeRunner.RunAsync(new JudgeContext(lab, run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
-        var findings = reports.SelectMany(r => r.Findings).ToList();
-        return Finish(context, run, "judge", findings, JudgeRunner.Summarize(reports), args.Flag("register"));
+        var scenario = args.Get("scenario") is { } file ? Scenario.Load(ResolveScenario(context, file)) : null;
+        var result = await judging.JudgeAsync(run, since, scenario, cancellationToken).ConfigureAwait(false);
+        return Finish(context, run, "judge", result.Findings, result.Summary, args.Flag("register"));
     }
 
     /// <summary>custos fuzz：イベントのファジング（第26.7節）。</summary>
@@ -52,10 +35,10 @@ public static class JudgeCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
+        var judging = context.Judging;
         var run = context.Results.Begin("fuzz", context.Config.Hash, context.Config.FileHashes);
-        var fuzzer = new EventFuzzer(context.Lab, run, (int)args.Number("seed", 1), CliContext.Log);
-        await context.Lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var findings = await fuzzer.RunAsync(args.All("event"), (int)args.Number("rounds", 1), cancellationToken).ConfigureAwait(false);
+        await context.Environment.ResetAsync("initial", cancellationToken).ConfigureAwait(false);
+        var findings = await judging.FuzzAsync(run, args.All("event"), (int)args.Number("rounds", 1), (int)args.Number("seed", 1), cancellationToken).ConfigureAwait(false);
         return Finish(context, run, "fuzz", findings, null, !args.Flag("no-register"));
     }
 
@@ -64,8 +47,9 @@ public static class JudgeCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
+        var judging = context.Judging;
         var run = context.Results.Begin("probe-phases", context.Config.Hash, context.Config.FileHashes);
-        var findings = await new PhaseProber(context.Lab, run, CliContext.Log).RunAsync(cancellationToken).ConfigureAwait(false);
+        var findings = await judging.PhasesAsync(run, cancellationToken).ConfigureAwait(false);
         return Finish(context, run, "phases", findings, null, !args.Flag("no-register"));
     }
 
@@ -74,8 +58,9 @@ public static class JudgeCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
+        var judging = context.Judging;
         var run = context.Results.Begin("probe-authority", context.Config.Hash, context.Config.FileHashes);
-        var findings = await new AuthorityProber(context.Lab, run, CliContext.Log).RunAsync(cancellationToken).ConfigureAwait(false);
+        var findings = await judging.AuthorityAsync(run, cancellationToken).ConfigureAwait(false);
         return Finish(context, run, "authority", findings, null, !args.Flag("no-register"));
     }
 
@@ -84,15 +69,14 @@ public static class JudgeCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
+        var judging = context.Judging;
         var run = context.Results.Begin("probe-secrets", context.Config.Hash, context.Config.FileHashes);
-        var prober = new SecurityProber(context.Lab, run, CliContext.Log);
         var findings = new List<Finding>();
-        findings.AddRange(await prober.RunAsync(cancellationToken).ConfigureAwait(false));
+        findings.AddRange(await judging.SecretsAsync(run, cancellationToken).ConfigureAwait(false));
         var games = (int)args.Number("games", 0);
         if (games > 0)
         {
-            var (_, gameFindings, _) = await new BotPlayRunner(context.Lab, run, CliContext.Log).RunAsync(games, (int)args.Number("seed", 100), true, cancellationToken).ConfigureAwait(false);
-            findings.AddRange(gameFindings);
+            findings.AddRange((await judging.BotPlayAsync(run, games, (int)args.Number("seed", 100), true, cancellationToken).ConfigureAwait(false)).Findings);
         }
 
         return Finish(context, run, "secrets", findings, null, !args.Flag("no-register"));
@@ -103,12 +87,10 @@ public static class JudgeCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
+        var judging = context.Judging;
         var run = context.Results.Begin("bot-play", context.Config.Hash, context.Config.FileHashes);
-        var (games, findings, reports) = await new BotPlayRunner(context.Lab, run, CliContext.Log).RunAsync((int)args.Number("games", 3), (int)args.Number("seed", 1), !args.Flag("no-reset"), cancellationToken).ConfigureAwait(false);
-        var summary = new StringBuilder();
-        summary.AppendLine(CultureInfo.InvariantCulture, $"対局 {games.Count} 回：最後まで {games.Count(g => g.StopReason == "all_finished")} 回、平均 {(games.Count == 0 ? 0 : games.Average(g => g.Moves)):F1} 手、平均 {(games.Count == 0 ? 0 : games.Average(g => g.Seconds)):F1} 秒");
-        summary.Append(JudgeRunner.Summarize(reports));
-        return Finish(context, run, "bot", findings, summary.ToString(), !args.Flag("no-register"));
+        var result = await judging.BotPlayAsync(run, (int)args.Number("games", 3), (int)args.Number("seed", 1), !args.Flag("no-reset"), cancellationToken).ConfigureAwait(false);
+        return Finish(context, run, "bot", result.Findings, result.Summary, !args.Flag("no-register"));
     }
 
     /// <summary>custos stage1：段階1の機械判定をまとめて実行する（ボットの対局、ファジング、局面の検査、隠し情報となりすまし）。</summary>
@@ -116,7 +98,8 @@ public static class JudgeCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
-        var lab = context.Lab;
+        var judging = context.Judging;
+        var environment = context.Environment;
         var run = context.Results.Begin("stage1", context.Config.Hash, context.Config.FileHashes);
         var findings = new List<Finding>();
         var sections = new StringBuilder();
@@ -137,20 +120,20 @@ public static class JudgeCommands
             }
         }
 
-        await Section("ボットの対局と汎用の判定・不変条件", async () => (await new BotPlayRunner(lab, run, CliContext.Log).RunAsync((int)args.Number("games", 3), (int)args.Number("seed", 1), true, cancellationToken).ConfigureAwait(false)).Findings).ConfigureAwait(false);
+        await Section("ボットの対局と汎用の判定・不変条件", async () => (await judging.BotPlayAsync(run, (int)args.Number("games", 3), (int)args.Number("seed", 1), true, cancellationToken).ConfigureAwait(false)).Findings).ConfigureAwait(false);
 
         // ボットの対局の手のログを、参照モデル（あれば）で確かめる。後の検査はリセットして手のログを消すので、ここで行う（結果は候補＝段階2）
-        await Section("参照モデルとの照合（候補）", async () => (await new Custos.Web.SocketIO.Repro.ReferenceHarness(lab, run, CliContext.Log).RunAsync(null, cancellationToken).ConfigureAwait(false)).Findings).ConfigureAwait(false);
-        await Section("状態遷移と選択肢の検査", () => new PhaseProber(lab, run, CliContext.Log).RunAsync(cancellationToken)).ConfigureAwait(false);
-        await Section("宣言と実態のずれの検査（サーバー権威）", () => new AuthorityProber(lab, run, CliContext.Log).RunAsync(cancellationToken)).ConfigureAwait(false);
-        await Section("隠し情報となりすましの検査", () => new SecurityProber(lab, run, CliContext.Log).RunAsync(cancellationToken)).ConfigureAwait(false);
+        await Section("参照モデルとの照合（候補）", async () => (await judging.ReferenceAsync(run, null, cancellationToken).ConfigureAwait(false)).Findings).ConfigureAwait(false);
+        await Section("状態遷移と選択肢の検査", () => judging.PhasesAsync(run, cancellationToken)).ConfigureAwait(false);
+        await Section("宣言と実態のずれの検査（サーバー権威）", () => judging.AuthorityAsync(run, cancellationToken)).ConfigureAwait(false);
+        await Section("隠し情報となりすましの検査", () => judging.SecretsAsync(run, cancellationToken)).ConfigureAwait(false);
         await Section("イベントのファジング", async () =>
         {
-            await lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            return await new EventFuzzer(lab, run, (int)args.Number("seed", 1), CliContext.Log).RunAsync([], (int)args.Number("rounds", 1), cancellationToken).ConfigureAwait(false);
+            await environment.ResetAsync("initial", cancellationToken).ConfigureAwait(false);
+            return await judging.FuzzAsync(run, [], (int)args.Number("rounds", 1), (int)args.Number("seed", 1), cancellationToken).ConfigureAwait(false);
         }).ConfigureAwait(false);
-        await Section("依存ライブラリと静的解析", () => Task.FromResult(StaticChecks.Run(context.Workspace, run))).ConfigureAwait(false);
-        await lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await Section("依存ライブラリと静的解析", () => Task.FromResult(judging.StaticChecks(run))).ConfigureAwait(false);
+        await environment.ResetAsync("initial", cancellationToken).ConfigureAwait(false);
         return Finish(context, run, "stage1", findings, sections.ToString(), !args.Flag("no-register"));
     }
 

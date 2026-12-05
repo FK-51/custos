@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Custos.Core.Agents;
 using Custos.Core.Config;
 using Custos.Core.Judging;
 using Custos.Core.Util;
@@ -136,11 +137,11 @@ public sealed class ClaudeLauncherTests : IDisposable
         var other = Finding.Create("bot", "stalled", Severity.High, 1, "game_stall", "対局が進まない", null, [], "x");
         var report = new TrialReport("L01-01", "card:5:normal:effect", "explorer", "claude-code", "claude-fable-5-2", "agent",
             [new TrialAction("alice", "playerChoice", [JsonValue.Create(5)])], "bug", [], "r", new TrialCost(0, 0, null, null), "下痢で2枚", new Dictionary<string, string>(), "s", 0, 1);
-        var text = LoopRunner.Reproduction("BUG-0100", [(finding.Fingerprint, "BUG-0100", true), (other.Fingerprint, "BUG-0101", true)], [finding, other], [report]);
+        var text = FixHandoff.Reproduction("BUG-0100", [(finding.Fingerprint, "BUG-0100", true), (other.Fingerprint, "BUG-0101", true)], [finding, other], [report]);
         Assert.Contains("症状：探索で見つかった不具合（card:5:normal:effect）：下痢で2枚引かされた", text, StringComparison.Ordinal);
         Assert.Contains("playerChoice", text, StringComparison.Ordinal);
         Assert.DoesNotContain("対局が進まない", text, StringComparison.Ordinal);
-        Assert.Contains("症状の記録が見つからない", LoopRunner.Reproduction("BUG-0999", [], [finding], []), StringComparison.Ordinal);
+        Assert.Contains("症状の記録が見つからない", FixHandoff.Reproduction("BUG-0999", [], [finding], []), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -192,13 +193,13 @@ public sealed class ClaudeLauncherTests : IDisposable
     {
         var actions = Enumerable.Range(1, 500).Select(i => new TrialAction("A", "playerChoice", [JsonValue.Create(i)])).ToList();
         var report = new TrialReport("L01-04", "free:L01-04", "explorer", "claude-code", "claude-fable-5-2", "agent", actions, "bug", [], "r", new TrialCost(0, 0, null, null), "要約：降参すると結果の通知が2回届く\n詳しく", new Dictionary<string, string>(), "s", 0, 1) { BugIds = ["BUG-0042"] };
-        var text = LoopRunner.ReproductionFromReport("BUG-0042", "題名", null, report, 2_000);
+        var text = FixHandoff.ReproductionFromReport("BUG-0042", "題名", null, report, 2_000);
         Assert.Contains("要約：降参すると結果の通知が2回届く", text, StringComparison.Ordinal);
         Assert.Contains("以降は省略", text, StringComparison.Ordinal);
         Assert.True(text.Length < 2_400, $"長さ {text.Length}");
 
         // レポートがなければ登録簿の題名
-        Assert.Contains("症状：題名", LoopRunner.ReproductionFromReport("BUG-0042", "題名", "詳細", null), StringComparison.Ordinal);
+        Assert.Contains("症状：題名", FixHandoff.ReproductionFromReport("BUG-0042", "題名", "詳細", null), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -220,24 +221,24 @@ public sealed class ClaudeLauncherTests : IDisposable
         Write("000171-loop", t0.AddHours(2), Report("L01-04", "free:L01-04", "bug", "後の実行"));       // 後の実行の、同じ名前の試行
         Write("000172-loop", t0.AddHours(3), Report("L01-02", "card:3/normal/effect_result", "bug", "id あり", "BUG-0050"));
 
-        Assert.Equal("L01-02", LoopRunner.FindReportForBug(runs, "BUG-0050", null, t0)?.TrialId);
-        var old = LoopRunner.FindReportForBug(runs, "BUG-0042", "探索で見つかった不具合（free:L01-04）：【重要…", t0.AddMinutes(19));
+        Assert.Equal("L01-02", FixHandoff.FindReportForBug(runs, "BUG-0050", null, t0)?.TrialId);
+        var old = FixHandoff.FindReportForBug(runs, "BUG-0042", "探索で見つかった不具合（free:L01-04）：【重要…", t0.AddMinutes(19));
         Assert.NotNull(old);
         Assert.Equal("降参で通知が2回", old.Notes);
-        Assert.Null(LoopRunner.FindReportForBug(runs, "BUG-0042", "探索で見つかった不具合（free:L01-04）：…", t0.AddMinutes(-5)));
-        Assert.Null(LoopRunner.FindReportForBug(runs, "BUG-0001", "DB への読み書きが失敗する", t0.AddDays(1)));
+        Assert.Null(FixHandoff.FindReportForBug(runs, "BUG-0042", "探索で見つかった不具合（free:L01-04）：…", t0.AddMinutes(-5)));
+        Assert.Null(FixHandoff.FindReportForBug(runs, "BUG-0001", "DB への読み書きが失敗する", t0.AddDays(1)));
     }
 
     [Fact]
     public void FixCommitsSayWhatWasFixed()
     {
-        Assert.Equal("fix: 降参すると結果の通知が2回届く（BUG-0042、修正役 claude-code）", LoopRunner.FixSubject("BUG-0042", "探索で見つかった不具合（free:L01-04）：要約：降参すると結果の通知が2回届く\n詳しく", "claude-code"));
-        Assert.Equal("fix: identifyResultPage を誰でも送れる（BUG-0043、修正役 claude-code）", LoopRunner.FixSubject("BUG-0043", "identifyResultPage を誰でも送れる", "claude-code"));
+        Assert.Equal("fix: 降参すると結果の通知が2回届く（BUG-0042、修正役 claude-code）", FixHandoff.FixSubject("BUG-0042", "探索で見つかった不具合（free:L01-04）：要約：降参すると結果の通知が2回届く\n詳しく", "claude-code"));
+        Assert.Equal("fix: identifyResultPage を誰でも送れる（BUG-0043、修正役 claude-code）", FixHandoff.FixSubject("BUG-0043", "identifyResultPage を誰でも送れる", "claude-code"));
 
         // 要約のない以前の探索のレポート（notes の頭が定型の注意書き）や、題名がないときは ID だけ
-        Assert.Equal("fix: BUG-0042 の修正（修正役 claude-code）", LoopRunner.FixSubject("BUG-0042", "探索で見つかった不具合（free:L01-04）：【重要：actions は全量ではありません】…", "claude-code"));
-        Assert.Equal("fix: BUG-0001 の修正（修正役 scripted）", LoopRunner.FixSubject("BUG-0001", null, "scripted"));
-        Assert.EndsWith("…（BUG-0100、修正役 claude-code）", LoopRunner.FixSubject("BUG-0100", new string('あ', 200), "claude-code"), StringComparison.Ordinal);
+        Assert.Equal("fix: BUG-0042 の修正（修正役 claude-code）", FixHandoff.FixSubject("BUG-0042", "探索で見つかった不具合（free:L01-04）：【重要：actions は全量ではありません】…", "claude-code"));
+        Assert.Equal("fix: BUG-0001 の修正（修正役 scripted）", FixHandoff.FixSubject("BUG-0001", null, "scripted"));
+        Assert.EndsWith("…（BUG-0100、修正役 claude-code）", FixHandoff.FixSubject("BUG-0100", new string('あ', 200), "claude-code"), StringComparison.Ordinal);
     }
 
     private static Custos.SocketIO.Wire.RecordEntry Sent(long seq, string sid, string name, string args) => new()
