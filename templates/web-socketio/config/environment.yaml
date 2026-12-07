@@ -27,7 +27,7 @@ nodes:
   attacker_clients: 1
   browsers: 1
   sandbox: true
-egress_allow: ["api.anthropic.com:443"]
+egress_allow: ["api.anthropic.com:443"]   # 役のエージェントのモデルの API（codex は api.openai.com:443、gemini-cli は generativelanguage.googleapis.com:443 を足す）
 resource_profiles:
   mini-1:
     target: local

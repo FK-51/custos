@@ -53,26 +53,27 @@ public static class CommandTable
 
         // 段階3：AIによる探索と修正
         new("ledger build", "ledger build", "確認対象の台帳を作る", AgentCommands.LedgerBuildAsync),
-        new("explore", "explore [--role explorer|attacker] [--targets N] [--agent scripted|claude-code]", "AIによる探索（台帳から割り当てる）", AgentCommands.ExploreAsync),
-        new("loop", "loop [--iterations N] [--agent scripted|claude-code]", "探索・判定・修正のループを回す", AgentCommands.LoopAsync),
-        new("fix", "fix --bug <ID> [--agent scripted|claude-code]", "登録簿の不具合を修正役に直させ、コミットの入口でコミットする", AgentCommands.FixAsync),
+        new("explore", "explore [--role explorer|attacker] [--targets N] [--agent <エージェント>]", "AIによる探索（台帳から割り当てる）", AgentCommands.ExploreAsync),
+        new("loop", "loop [--iterations N] [--agent <エージェント>] [--explorer-agent <エージェント>] [--fixer-agent <エージェント>]", "探索・判定・修正のループを回す（探索役と修正役のエージェントは別々に選べる）", AgentCommands.LoopAsync),
+        new("fix", "fix --bug <ID> [--agent <エージェント>]", "登録簿の不具合を修正役に直させ、コミットの入口でコミットする", AgentCommands.FixAsync),
         new("hidden run", "hidden run", "隠しシナリオを実行する（リリース判定のときだけ）", AgentCommands.HiddenAsync),
         new("keys init", "keys init [--owner <名前>]", "フレームワークの署名鍵を作る", RegistryCommands.KeysInitAsync),
         new("intake check", "intake check --repo <dir> --base <ref> --head <ref>", "取り込み口の検査", RegistryCommands.IntakeCheckAsync),
 
         // 段階4：校正と統計
         new("seeds check", "seeds check [--seeds id,...] [--decks N]", "校正用バグの品質チェック（効いているか、自明すぎないか、層の割り当て）", CalibrationCommands.SeedsCheckAsync),
-        new("seeds author", "seeds author [--agent scripted|claude-code] [--count N] [--seed S] [--paths <前方一致,...>]", "シード作成役で校正用バグを作る（scripted は機械的な変異。使えるものを seeds/ に置く）", CalibrationCommands.SeedsAuthorAsync),
-        new("verifier measure", "verifier measure [--calibration <ID>] [--agent scripted|claude-code]", "検証役の感度を測る（校正の証拠を結論を伏せて判定させる）", CalibrationCommands.VerifierMeasureAsync),
-        new("calibrate", "calibrate [--seeds <ID,...>] [--phases|--stage1] [--agent scripted|claude-code]", "校正を実行する（検出率の測定）", CalibrationCommands.CalibrateAsync),
+        new("seeds author", "seeds author [--agent <エージェント>] [--count N] [--seed S] [--paths <前方一致,...>]", "シード作成役で校正用バグを作る（scripted は機械的な変異。使えるものを seeds/ に置く）", CalibrationCommands.SeedsAuthorAsync),
+        new("verifier measure", "verifier measure [--calibration <ID>] [--agent <エージェント>]", "検証役の感度を測る（校正の証拠を結論を伏せて判定させる）", CalibrationCommands.VerifierMeasureAsync),
+        new("calibrate", "calibrate [--seeds <ID,...>] [--phases|--stage1] [--agent <エージェント>]", "校正を実行する（検出率の測定）", CalibrationCommands.CalibrateAsync),
         new("canary", "canary [--count 3]", "毎ループのカナリア", CalibrationCommands.CanaryAsync),
-        new("sample", "sample [--n N] [--agent scripted|claude-code]", "抜き取り検証（ブラインド判定、食い違いの仲裁、誤り率の上限）", CalibrationCommands.SampleAsync),
+        new("sample", "sample [--n N] [--agent <エージェント>]", "抜き取り検証（ブラインド判定、食い違いの仲裁、誤り率の上限）", CalibrationCommands.SampleAsync),
         new("sample resolve", "sample resolve --report <試行ID> --decision error|not_error --reason <理由> [--sample <ID>]", "抜き取りの食い違いを人間が決める（第21.5節の4）", CalibrationCommands.SampleResolveAsync),
         new("maturity", "maturity", "成熟度のレベルと個別の数値", CalibrationCommands.MaturityAsync),
         new("release", "release", "リリース判定", CalibrationCommands.ReleaseAsync),
 
         // 段階6：広げる
         new("template init", "template init <dir> [--template web-socketio]", "ひな形から検証用リポジトリを作る", TemplateCommands.InitAsync),
+        new("instructions init", "instructions init [--repo <dir>] [--files CLAUDE.md,AGENTS.md,GEMINI.md]", "開発エージェント向けの指示のファイル（CLAUDE.md など）に、custos の AI 向けの指示書を参照する節を書く", InstructionsCommands.InitAsync),
         new("selftest", "selftest [--data-dir-selftest <dir>] [--keep]", "参照アプリ（既知のバグ入り）で、フレームワーク自体の回帰テストをする", SelftestCommands.RunAsync),
         new("reference check", "reference check [--game <ID>]", "参照モデルとの食い違いを調べる（手のログを参照モデルで再生する）", ReferenceCommands.CheckAsync),
 
@@ -107,6 +108,7 @@ public static class CommandTable
         Console.Out.WriteLine("custos — AIエージェント開発のための自律検証環境（Quis custodiet ipsos custodes?）");
         Console.Out.WriteLine();
         Console.Out.WriteLine("共通の指定：--verify-repo <dir> --data-dir <dir> --app-repo <dir>（環境変数 CUSTOS_VERIFY_REPO、CUSTOS_DATA_DIR、CUSTOS_APP_REPO でも可）、--json");
+        Console.Out.WriteLine($"<エージェント>：{string.Join(" / ", Custos.Core.Agents.AgentNames.CommandChoices)}（省くと scripted。config は agents.yaml の役ごとの割り当て）");
         Console.Out.WriteLine();
         foreach (var command in commands)
         {

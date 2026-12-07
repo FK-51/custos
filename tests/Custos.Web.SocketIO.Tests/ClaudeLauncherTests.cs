@@ -95,7 +95,7 @@ public sealed class ClaudeLauncherTests : IDisposable
         File.WriteAllText(Path.Combine(repo, ".claude", "settings.json"), "{}");
         File.WriteAllText(Path.Combine(repo, "src", "b.ts"), "export const b = 2;");
 
-        var planted = (await ClaudeCodeLauncher.PlantedInstructionsAsync(repo, CancellationToken.None)).Order(StringComparer.Ordinal).ToList();
+        var planted = (await InstructionFiles.PlantedAsync(repo, CancellationToken.None)).Order(StringComparer.Ordinal).ToList();
         Assert.Equal([".claude/settings.json", "src/CLAUDE.md"], planted);
     }
 

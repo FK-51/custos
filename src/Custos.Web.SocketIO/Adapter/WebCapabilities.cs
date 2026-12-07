@@ -119,12 +119,13 @@ internal sealed class WebAgentRoles : IAgentRoles
         _adapter = adapter;
     }
 
-    public string? AgentUnavailable() => new ClaudeCodeLauncher(_adapter.Lab).Unavailable();
+    public string? AgentUnavailable(string agent) => AgentLaunchers.Create(_adapter.Lab, agent).Unavailable();
 
-    public IExplorer CreateExplorer(Run run, string role, string agent) =>
-        agent == "claude-code"
-            ? new ClaudeCodeExplorer(_adapter.Lab, run, role, _adapter.Config.Agents?.Roles.GetValueOrDefault(role)?.Model)
-            : new ScriptedExplorer(_adapter.Lab, run, _adapter.Log);
+    public IExplorer CreateExplorer(Run run, RoleAgent explorer)
+    {
+        ArgumentNullException.ThrowIfNull(explorer);
+        return explorer.IsScripted ? new ScriptedExplorer(_adapter.Lab, run, _adapter.Log) : new AgentExplorer(_adapter.Lab, run, explorer);
+    }
 
     public IReportChecker CreateReportChecker(LedgerDefinition definition, IReadOnlyList<LedgerEntry> ledger) =>
         new ReportChecker(_adapter.Lab, definition, ledger);
@@ -133,14 +134,15 @@ internal sealed class WebAgentRoles : IAgentRoles
         Run run,
         int iterations,
         int targets,
-        string agent,
+        RoleAgent explorer,
+        RoleAgent fixer,
         Func<string, string, CancellationToken, Task<string?>> commit,
         Func<IEnumerable<Finding>, string, IReadOnlyList<(string Fingerprint, string BugId, bool Created)>> registerFindings,
         CancellationToken cancellationToken) =>
-        new LoopRunner(_adapter.Lab, run, _adapter.Log).RunAsync(iterations, targets, agent, commit, registerFindings, cancellationToken);
+        new LoopRunner(_adapter.Lab, run, _adapter.Log).RunAsync(iterations, targets, explorer, fixer, commit, registerFindings, cancellationToken);
 
-    public Task<(bool Changed, string Detail)> ProposeFixAsync(Run run, string agent, string? model, string bugId, string reproduction, CancellationToken cancellationToken) =>
-        new Fixer(_adapter.Lab, run, agent, model, _adapter.Log).ProposeAsync(bugId, reproduction, cancellationToken);
+    public Task<(bool Changed, string Detail)> ProposeFixAsync(Run run, RoleAgent fixer, string bugId, string reproduction, CancellationToken cancellationToken) =>
+        new Fixer(_adapter.Lab, run, fixer, _adapter.Log).ProposeAsync(bugId, reproduction, cancellationToken);
 
     public Task ResetFixWorkspaceAsync(CancellationToken cancellationToken) => Fixer.ResetWorkspaceAsync(_adapter.Lab, cancellationToken);
 
@@ -163,12 +165,13 @@ internal sealed class WebCalibration : ICalibration
     public Task<IReadOnlyList<SeedCheckResult>> CheckSeedsAsync(Run run, IReadOnlyList<SeedDefinition> seeds, int decks, CancellationToken cancellationToken) =>
         new SeedChecker(_adapter.Lab, run, _adapter.Log).CheckAsync(seeds, cancellationToken, decks);
 
-    public async Task<SeedAuthoringResult> AuthorSeedsAsync(Run run, string agent, int count, int seed, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    public async Task<SeedAuthoringResult> AuthorSeedsAsync(Run run, RoleAgent author, int count, int seed, IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(author);
         var workspace = _adapter.Workspace;
-        IReadOnlyList<SeedDraft> drafts = agent == "claude-code"
-            ? await new ClaudeSeedAuthor(_adapter.Lab, run).RunAsync(count, _adapter.Config.Agents?.Roles.GetValueOrDefault("seed_author")?.Model, cancellationToken).ConfigureAwait(false)
-            : await MutationSeedAuthor.GenerateAsync(workspace, workspace.AppRepo, count, seed, paths, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<SeedDraft> drafts = author.IsScripted
+            ? await MutationSeedAuthor.GenerateAsync(workspace, workspace.AppRepo, count, seed, paths, cancellationToken).ConfigureAwait(false)
+            : await new AgentSeedAuthor(_adapter.Lab, run, author).RunAsync(count, cancellationToken).ConfigureAwait(false);
         var checks = await SeedAuthoring.CheckAsync(workspace.AppRepo, drafts, cancellationToken).ConfigureAwait(false);
         var ids = SeedAuthoring.Save(workspace, checks.Where(c => c.Ok).Select(c => c.Draft));
         return new SeedAuthoringResult(checks.Select(c => new SeedAuthoringRow(c.Draft.Kind, c.Draft.Description, c.Ok, c.Detail)).ToList(), ids);
@@ -183,13 +186,13 @@ internal sealed class WebCalibration : ICalibration
         return new CanaryRunResult(results, rate, CanaryRunner.MaxGames);
     }
 
-    public Task<VerifierMeasurement> MeasureVerifierAsync(Run run, string calibrationDir, string agent, CancellationToken cancellationToken) =>
-        VerifierMeasurer.MeasureAsync(_adapter.Lab, run, calibrationDir, agent, _adapter.Log, cancellationToken);
+    public Task<VerifierMeasurement> MeasureVerifierAsync(Run run, string calibrationDir, RoleAgent verifier, CancellationToken cancellationToken) =>
+        VerifierMeasurer.MeasureAsync(_adapter.Lab, run, calibrationDir, verifier, _adapter.Log, cancellationToken);
 
-    public Task<BlindVerdict> BlindJudgeAsync(Run run, string agent, TrialReport report, CancellationToken cancellationToken)
+    public Task<BlindVerdict> BlindJudgeAsync(Run run, RoleAgent verifier, TrialReport report, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(report);
-        return BlindVerifier.JudgeAsync(_adapter.Lab, run, agent, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
+        return BlindVerifier.JudgeAsync(_adapter.Lab, run, verifier, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
     }
 
     public Task<ArbiterRuling> ArbitrateAsync(Run run, string target, BlindVerdict claim, TrialReport report, CancellationToken cancellationToken)

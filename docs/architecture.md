@@ -44,7 +44,7 @@ compose のファイルは `environment.yaml` から生成し、`<data>/compose/
 | Custos.Registry | バグの登録簿（SQLite。機械判定の所見の登録を含む）、コミットの入口（分類、署名、チェックポイント、取り込み口、監査） | Custos.Core |
 | Custos.Protocol | ゲームエンジン向けプロトコルのメッセージの型（netstandard2.1） | - |
 | Custos.SocketIO.Wire | HTTP/1.1、WebSocket、Engine.IO v4、Socket.IO v5 の読み解き | - |
-| Custos.Web.SocketIO | 管理側のアダプタ（`app.yaml` の `adapter: web-socketio`）：Adapter（契約 `IPlatformAdapter` の実装 `WebSocketIOAdapter`）、Lab（compose の生成、起動、リセット、完了待ち、テスト用APIの呼び出し）、Records、State、Scenarios、Judges、Conformance（A〜F）、Probes（ファジング、局面の検査、隠し情報となりすまし、ボットの対局、静的解析）、Repro（再生、制限時間、切断・再起動、参照モデル）、Agents（レポートの機械チェック、探索役、修正役、ループ、隠しシナリオ、Claude Code の起動）、Calibration（品質チェック、シード作成、校正、カナリア、検証役と仲裁役）、Performance、Determinism、Analysis | Core、Wire、Statistics、Registry |
+| Custos.Web.SocketIO | 管理側のアダプタ（`app.yaml` の `adapter: web-socketio`）：Adapter（契約 `IPlatformAdapter` の実装 `WebSocketIOAdapter`）、Lab（compose の生成、起動、リセット、完了待ち、テスト用APIの呼び出し）、Records、State、Scenarios、Judges、Conformance（A〜F）、Probes（ファジング、局面の検査、隠し情報となりすまし、ボットの対局、静的解析）、Repro（再生、制限時間、切断・再起動、参照モデル）、Agents（レポートの機械チェック、探索役、修正役、ループ、隠しシナリオ、エージェントの起動（Claude Code、Codex CLI、Gemini CLI。共通の手順と指示のファイルを隠すこと））、Calibration（品質チェック、シード作成、校正、カナリア、検証役と仲裁役）、Performance、Determinism、Analysis | Core、Wire、Statistics、Registry |
 | Custos.Agent.Common | コンテナ内の部品の共通部分（JSON Lines の RPC、到達性の検査） | - |
 | Custos.Agent.Proxy | 記録用のプロキシ（custos-proxy） | Common、Wire |
 | Custos.Agent.Ops | DBの読み取り・スナップショット・差し替え（custos-ops） | Common、Microsoft.Data.Sqlite |

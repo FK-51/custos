@@ -124,19 +124,24 @@ public sealed class ImageBuilder
     public static Task<int> RemoveCalibrationImagesAsync(DockerCli docker, CancellationToken cancellationToken) =>
         RemoveImagesAsync(docker, "custos.deployable=false", null, cancellationToken);
 
-    /// <summary>サンドボックスの枠のイメージを作る。</summary>
-    public async Task<string> BuildSandboxAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// サンドボックスの枠のイメージを作る。agents は入れる AI のエージェント（agents.yaml で役に割り当てたもの）。
+    /// タグは Dockerfile、土台、エージェントの組のハッシュなので、割り当てが変われば作り直す。
+    /// </summary>
+    public async Task<string> BuildSandboxAsync(IReadOnlyList<string> agents, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(agents);
         var context = Path.Combine(_workspace.BuildDir, "sandbox");
         Directory.CreateDirectory(context);
         File.Copy(Path.Combine(_workspace.FrameworkRepo, "deploy", "sandbox.Dockerfile"), Path.Combine(context, "Dockerfile"), overwrite: true);
         var bases = BaseImages();
-        var hash = Hashing.Sha256Hex(File.ReadAllText(Path.Combine(context, "Dockerfile")) + bases["node"])[..16];
+        var list = string.Join(",", agents.Order(StringComparer.Ordinal));
+        var hash = Hashing.Sha256Hex(File.ReadAllText(Path.Combine(context, "Dockerfile")) + bases["node"] + "\nAGENTS=" + list)[..16];
         var tag = $"custos-sandbox:{hash}";
         if (!await ImageExistsAsync(tag, cancellationToken).ConfigureAwait(false))
         {
-            _log($"イメージを作っています：{tag}");
-            await _docker.RunCheckedAsync(["build", "-t", tag, "--build-arg", "BASE=" + bases["node"], context], "サンドボックスのイメージの作成", TimeSpan.FromMinutes(20), cancellationToken).ConfigureAwait(false);
+            _log($"イメージを作っています：{tag}（エージェント：{(list.Length > 0 ? list : "なし")}）");
+            await _docker.RunCheckedAsync(["build", "-t", tag, "--build-arg", "BASE=" + bases["node"], "--build-arg", "AGENTS=" + list, context], "サンドボックスのイメージの作成", TimeSpan.FromMinutes(20), cancellationToken).ConfigureAwait(false);
         }
 
         return tag;

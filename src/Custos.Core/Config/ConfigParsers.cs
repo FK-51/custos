@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Custos.Core.Agents;
 
 namespace Custos.Core.Config;
 
@@ -1135,11 +1136,11 @@ public static partial class ConfigParsers
         }
 
         CheckVersion(map);
-        var defaultAgent = "claude-code";
+        var defaultAgent = AgentNames.ClaudeCode;
         string? defaultModel = null;
         if (map.Map("defaults") is { } defaults)
         {
-            defaultAgent = defaults.Str("agent") ?? "claude-code";
+            defaultAgent = defaults.Enum("agent", false, [.. AgentNames.Ai]) ?? AgentNames.ClaudeCode;
             defaultModel = defaults.Str("model");
             defaults.Done();
         }
@@ -1154,7 +1155,7 @@ public static partial class ConfigParsers
                     continue;
                 }
 
-                var agent = entry.Str("agent") ?? defaultAgent;
+                var agent = entry.Enum("agent", false, [.. AgentNames.Ai]) ?? defaultAgent;
                 var model = entry.Str("model") ?? defaultModel;
                 entry.Done();
                 roles[role] = new RoleAssignment(role, agent, model);

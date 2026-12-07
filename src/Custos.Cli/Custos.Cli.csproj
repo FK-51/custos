@@ -10,4 +10,9 @@
     <ProjectReference Include="../Custos.Statistics/Custos.Statistics.csproj" />
     <ProjectReference Include="../Custos.Registry/Custos.Registry.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- AI 向けの指示書（custos instructions init が参照させる）。custos を入れた場所（実行ファイルの隣の docs/）にも置く。指示書から設計書を参照するので、設計書も置く -->
+    <None Include="../../docs/agents/**/*.md" Link="docs/agents/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../docs/design.md" Link="docs/design.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

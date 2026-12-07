@@ -1,4 +1,5 @@
 using System.Globalization;
+using Custos.Core.Agents;
 using Custos.Core.Calibration;
 using Custos.Core.Results;
 using Custos.Web.SocketIO.Agents;
@@ -88,12 +89,13 @@ public static class Arbiter
         ArgumentNullException.ThrowIfNull(lab);
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(claim);
-        var model = lab.Config.Agents?.Roles.GetValueOrDefault("arbiter")?.Model;
-        var by = "arbiter:" + (model ?? "default");
-        var launcher = new ClaudeCodeLauncher(lab);
+        // 仲裁役のエージェントとモデルは agents.yaml の arbiter（書いてなければ defaults、agents.yaml がなければ claude-code）
+        var arbiter = AgentSelection.Configured(lab.Config.Agents, "arbiter");
+        var by = arbiter.Agent == AgentNames.ClaudeCode ? "arbiter:" + (arbiter.Model ?? "default") : "arbiter:" + arbiter.Label;
+        var launcher = AgentLaunchers.Create(lab, arbiter.Agent);
         if (launcher.Unavailable() is { } reason)
         {
-            return new ArbiterRuling("error", "仲裁役（Claude Code）を起動できない：" + reason, by);
+            return new ArbiterRuling("error", $"仲裁役（{arbiter.Agent}）を起動できない：" + reason, by);
         }
 
         var events = Path.Combine(lab.Workspace.RecordsDir, recordsSession, "events.jsonl");
@@ -109,7 +111,7 @@ public static class Arbiter
 
         var prompt = Prompt(spec, subject, claim, EvidenceText.Cited(File.ReadLines(events), from, to, claim.Seqs ?? [], CitedContext, CitedArgsChars), EvidenceText.Build(File.ReadLines(events), from, to, EvidenceText.DefaultMaxChars));
         var transcript = Path.Combine(run.Dir, "arbiter", string.Create(CultureInfo.InvariantCulture, $"{name}-{recordsSession}-{from}-{to}.txt"));
-        var result = await launcher.RunAsync("arbiter", model, systemPrompt, [], schema, prompt, transcript, cancellationToken).ConfigureAwait(false);
+        var result = await launcher.RunAsync(new AgentRunRequest("arbiter", arbiter.Model, systemPrompt, AgentTools.None, schema, prompt, transcript), cancellationToken).ConfigureAwait(false);
         if (!result.Ok)
         {
             return new ArbiterRuling("error", "仲裁役が動かなかった：" + result.Error, by);

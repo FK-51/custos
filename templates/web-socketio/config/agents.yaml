@@ -1,4 +1,7 @@
 # 役割ごとのエージェントとモデル（設計書 第18.9節、第21.11節）。Claude だけを使い、検証役には探索AIと別のモデルを使う。
+# agent に書けるもの：claude-code（Claude Code）、codex（Codex CLI）、gemini-cli（Gemini CLI）。ほかの名前は書式の誤りになる。
+# 使うエージェントのモデルの API の宛先を environment.yaml の egress_allow に書く（codex は api.openai.com:443、gemini-cli は generativelanguage.googleapis.com:443）。
+# コマンドは --agent config で、この割り当てを使う（--agent を省くと代役。loop は --explorer-agent と --fixer-agent で役ごとに選べる）。
 version: 1
 defaults:
   agent: claude-code

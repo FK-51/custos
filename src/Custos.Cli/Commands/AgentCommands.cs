@@ -40,16 +40,12 @@ public static class AgentCommands
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
         var agents = context.Agents;
-        var run = context.Results.Begin("explore", context.Config.Hash, context.Config.FileHashes);
         var role = args.Get("role") ?? "explorer";
-        var agent = args.Get("agent") ?? "scripted";
+        var agent = AgentArgs.Resolve(context, args, role);
+        var run = context.Results.Begin("explore", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["agent"] = agent.Label });
         var definition = LedgerDefinition.Load(context.Workspace, context.Config);
         var ledger = LedgerStore.Build(definition, LedgerStore.Load(context.Workspace));
-        var explorer = agents.CreateExplorer(run, role, agent);
-        if (agent == "claude-code" && agents.AgentUnavailable() is { } reason)
-        {
-            CliContext.Log($"Claude Code を起動できません：{reason}");
-        }
+        var explorer = agents.CreateExplorer(run, agent);
 
         var checker = agents.CreateReportChecker(definition, ledger);
         var targets = ledger.Where(e => e.Status == "unverified").Take((int)args.Number("targets", 3)).ToList();
@@ -74,14 +70,20 @@ public static class AgentCommands
         return 0;
     }
 
-    /// <summary>custos loop：探索・判定・修正のループを回す（第2.4節）。</summary>
+    /// <summary>
+    /// custos loop：探索・判定・修正のループを回す（第2.4節）。探索役と修正役のエージェントは別々に決める
+    /// （--explorer-agent、--fixer-agent。なければ --agent、それもなければ代役）。
+    /// </summary>
     public static async Task<int> LoopAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
         var agents = context.Agents;
-        var run = context.Results.Begin("loop", context.Config.Hash, context.Config.FileHashes);
-        var agent = args.Get("agent") ?? "scripted";
+        var explorer = AgentArgs.Name(context, args, "explorer", "explorer-agent");
+        var fixer = AgentArgs.Name(context, args, "fixer", "fixer-agent");
+        AgentArgs.EnsureAvailable(context, explorer);
+        AgentArgs.EnsureAvailable(context, fixer);
+        var run = context.Results.Begin("loop", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["explorer"] = explorer.Label, ["fixer"] = fixer.Label });
         var paths = RegistryPaths.From(context.Workspace);
         var registry = BugRegistry.OpenAdmin(paths.RegistryDb);
         IReadOnlyList<(string, string, bool)> Register(IEnumerable<Finding> findings, string finder)
@@ -91,11 +93,11 @@ public static class AgentCommands
             return result;
         }
 
-        Task<string?> CommitAsync(string bugId, string detail, CancellationToken token) => CommitFixAsync(context, run, agent, bugId, detail, token);
+        Task<string?> CommitAsync(string bugId, string detail, CancellationToken token) => CommitFixAsync(context, run, fixer.Agent, bugId, detail, token);
 
-        var iterations = await agents.LoopAsync(run, (int)args.Number("iterations", 1), (int)args.Number("targets", 4), agent, CommitAsync, Register, cancellationToken).ConfigureAwait(false);
+        var iterations = await agents.LoopAsync(run, (int)args.Number("iterations", 1), (int)args.Number("targets", 4), explorer, fixer, CommitAsync, Register, cancellationToken).ConfigureAwait(false);
         var text = new StringBuilder();
-        text.AppendLine(CultureInfo.InvariantCulture, $"# ループ（{run.Id}、探索役 {agent}）");
+        text.AppendLine(CultureInfo.InvariantCulture, $"# ループ（{run.Id}、探索役 {explorer.Label}、修正役 {fixer.Label}）");
         text.AppendLine();
         text.AppendLine("| 周 | 割り当て | レポート | 機械チェック合格 | バグあり | 機械判定 | 新しいバグ | 修正 | 網羅 |");
         text.AppendLine("|---|---|---|---|---|---|---|---|---|");
@@ -154,7 +156,7 @@ public static class AgentCommands
     }
 
     /// <summary>
-    /// custos fix --bug &lt;ID&gt; [--agent scripted|claude-code]：登録簿の不具合を修正役に渡して直させ、コミットの入口でコミットする（第2.4節の修正を単独で）。
+    /// custos fix --bug &lt;ID&gt; [--agent &lt;エージェント&gt;]：登録簿の不具合を修正役に渡して直させ、コミットの入口でコミットする（第2.4節の修正を単独で）。
     /// ループは、その周で新しく見つかった不具合だけを修正役に渡す。前の周で見つかり、直せなかったもの（修正役が動かなかった、など）に使う。
     /// 再現の手がかりは、その不具合を見つけた探索のレポート（notes と操作）。回帰の確認は、作り直したビルドで次のループか stage1 で行う。
     /// </summary>
@@ -164,10 +166,10 @@ public static class AgentCommands
         ArgumentNullException.ThrowIfNull(args);
         var bugId = args.Get("bug") ?? throw new CustosException("--bug <ID> を指定してください");
         var agents = context.Agents;
-        var agent = args.Get("agent") ?? "scripted";
+        var fixer = AgentArgs.Resolve(context, args, "fixer");
         var registry = BugRegistry.OpenAdmin(RegistryPaths.From(context.Workspace).RegistryDb);
         var bug = registry.Get(bugId) ?? throw new CustosException($"登録簿に {bugId} がない");
-        var run = context.Results.Begin("fix", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["bug"] = bugId, ["agent"] = agent });
+        var run = context.Results.Begin("fix", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["bug"] = bugId, ["agent"] = fixer.Label });
 
         // 見つけた探索のレポート（bug_ids にこの ID があるもの。なければ題名の確認対象と見つかった時刻から）
         var report = FixHandoff.FindReportForBug(Path.Combine(context.Workspace.ResultsDir, "runs"), bugId, bug.Title, bug.FoundAt);
@@ -175,14 +177,13 @@ public static class AgentCommands
 
         // 前の役の変更を残さない
         await agents.ResetFixWorkspaceAsync(cancellationToken).ConfigureAwait(false);
-        var model = context.Config.Agents?.Roles.GetValueOrDefault("fixer")?.Model;
         var reproduction = FixHandoff.ReproductionFromReport(bugId, bug.Title, bug.Detail, report);
         run.WriteText($"fixes/{bugId}/reproduction.txt", reproduction);
-        var (changed, detail) = await agents.ProposeFixAsync(run, agent, model, bugId, reproduction, cancellationToken).ConfigureAwait(false);
+        var (changed, detail) = await agents.ProposeFixAsync(run, fixer, bugId, reproduction, cancellationToken).ConfigureAwait(false);
         string? sha = null;
         if (changed)
         {
-            sha = await CommitFixAsync(context, run, agent, bugId, detail, cancellationToken).ConfigureAwait(false);
+            sha = await CommitFixAsync(context, run, fixer.Agent, bugId, detail, cancellationToken).ConfigureAwait(false);
         }
         else
         {
@@ -192,8 +193,8 @@ public static class AgentCommands
         var summary = new JsonObject
         {
             ["bug"] = bugId,
-            ["agent"] = agent,
-            ["model"] = model,
+            ["agent"] = fixer.Agent,
+            ["model"] = fixer.Model,
             ["report"] = report?.TrialId,
             ["changed"] = changed,
             ["commit"] = sha,

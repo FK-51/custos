@@ -1,3 +1,4 @@
+using Custos.Core.Agents;
 using Custos.Core.Util;
 
 namespace Custos.Core.Config;
@@ -213,6 +214,11 @@ public static class ConfigLoader
             errors.Add("sampling.yaml", "verifier.role", $"agents.yaml にない役割です：{config.Sampling.VerifierRole}");
         }
 
+        if (config.Agents is { } agentsConfig)
+        {
+            CheckAgents(config, agentsConfig, errors, warnings);
+        }
+
         // 警告：網羅率を下げるもの（第18.3節「宣言がない場合の扱い」）
         var undeclared = keys.Keys.Where(k => !config.Authority.State.ContainsKey(k)).ToList();
         if (undeclared.Count > 0)
@@ -226,5 +232,39 @@ public static class ConfigLoader
         }
 
         return errors.Items;
+    }
+
+    /// <summary>
+    /// agents.yaml の制約（設計書 第18.9節）。
+    /// - differ：挙げた役どうしで、エージェントとモデルの組が同じなら、on_violation に従って警告か誤りにする（モデルの省略は「既定」という同じ値）。
+    /// - 役に割り当てたエージェントのモデルの API の宛先が、environment.yaml の egress_allow になければ警告する（起動しても API に届かない）。
+    /// </summary>
+    private static void CheckAgents(ConfigSet config, AgentsConfig agents, ConfigErrors errors, List<string> warnings)
+    {
+        foreach (var group in agents.Differ)
+        {
+            var assigned = group.Select(role => AgentSelection.Configured(agents, role)).ToList();
+            var same = assigned.GroupBy(a => a.Label, StringComparer.Ordinal).Where(g => g.Count() > 1).ToList();
+            foreach (var pair in same)
+            {
+                var message = $"differ に反しています：{string.Join(" と ", pair.Select(a => a.Role))} が同じエージェントとモデル（{pair.Key}）です";
+                if (agents.OnViolation == "error")
+                {
+                    errors.Add("agents.yaml", "constraints", message);
+                }
+                else
+                {
+                    warnings.Add(message + "（agents.yaml の on_violation: warn）");
+                }
+            }
+        }
+
+        foreach (var agent in AgentSelection.ConfiguredAgents(agents))
+        {
+            if (AgentNames.ApiHost(agent) is { } host && !config.Environment.EgressAllow.Contains(host, StringComparer.OrdinalIgnoreCase))
+            {
+                warnings.Add($"agents.yaml で {agent} を使っていますが、environment.yaml の egress_allow に {host} がありません（出口のプロキシを通らず、モデルの API に届きません）");
+            }
+        }
     }
 }

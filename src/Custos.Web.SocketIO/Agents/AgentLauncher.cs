@@ -1,277 +1,99 @@
 using System.Diagnostics;
-using System.Globalization;
+using System.Text;
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
-using Custos.Core.Config;
 using Custos.Core.Util;
 
 namespace Custos.Web.SocketIO.Agents;
 
 /// <summary>エージェントの1回の実行の結果。</summary>
-public sealed record AgentRunResult(bool Ok, string? Error, string? ResultText, JsonNode? Structured, TrialCost Cost, string? TranscriptPath);
-
-/// <summary>Claude Code の認証の方法。</summary>
-public enum ClaudeAuth
+public sealed record AgentRunResult(bool Ok, string? Error, string? ResultText, JsonNode? Structured, TrialCost Cost, string? TranscriptPath)
 {
-    /// <summary>使えない。</summary>
-    None,
+    /// <summary>動かなかったときの結果。</summary>
+    public static AgentRunResult Failed(string error, double seconds = 0, string? transcriptPath = null) =>
+        new(false, error, null, null, new TrialCost(null, seconds, null, null), transcriptPath);
+}
 
-    /// <summary>API キー（ANTHROPIC_API_KEY）。--bare で起動する。</summary>
-    ApiKey,
+/// <summary>役に使わせる道具（エージェントの種類によらない名前。各ランチャーが自分の道具の名前に読み替える）。</summary>
+public enum AgentTool
+{
+    /// <summary>シェルのコマンド。</summary>
+    Shell,
 
-    /// <summary>
-    /// Claude のログイン（サブスクリプション）。--bare は OAuth を読まないので使えない。アクセストークンだけを CLAUDE_CODE_OAUTH_TOKEN で渡し、
-    /// リフレッシュトークンはサンドボックスに渡さない（中で更新されて、ホストのログインが無効になることを避ける）。
-    /// </summary>
-    OAuth,
+    /// <summary>ファイルを読む。</summary>
+    Read,
+
+    /// <summary>ファイルを探す（名前と中身）。</summary>
+    Search,
+
+    /// <summary>ファイルを書く（新しく作る、まるごと書き換える）。</summary>
+    Write,
+
+    /// <summary>ファイルの一部を書き換える。</summary>
+    Edit,
+}
+
+/// <summary>役ごとの道具の組。</summary>
+public static class AgentTools
+{
+    /// <summary>道具なし（検証役、仲裁役）。</summary>
+    public static readonly IReadOnlyList<AgentTool> None = [];
+
+    /// <summary>探索役・攻撃役（アプリと話すスクリプトを書いて動かす。作業用の複製は変えない）。</summary>
+    public static readonly IReadOnlyList<AgentTool> Explore = [AgentTool.Shell, AgentTool.Read, AgentTool.Search, AgentTool.Write];
+
+    /// <summary>修正役・シード作成役（作業用の複製を書き換える）。</summary>
+    public static readonly IReadOnlyList<AgentTool> Change = [AgentTool.Shell, AgentTool.Read, AgentTool.Edit, AgentTool.Write, AgentTool.Search];
 }
 
 /// <summary>
-/// 役割ごとの AI エージェント（Claude Code）の起動（設計書 第12.6節「AIエージェントの起動」、第18.9節）。
-/// - サンドボックスのコンテナの中で、非対話モード（-p）で起動する。API キーなら --bare（作業ディレクトリのフックや指示（CLAUDE.md）、MCP を読まない）。
-///   ログイン（OAuth）なら --bare が使えないので、設定は利用者の分だけ読み（--setting-sources user。作業ディレクトリの .claude の設定とフックは読まない）、
-///   起動の前に、コンテナの利用者の設定・記憶と、作業ディレクトリに後から置かれた CLAUDE.md・.claude を消す（役の間で指示や記憶を渡さない）。
-/// - 役割ごとの指示、モデル、使えるツール（--tools）、予算は、フレームワークが起動時に明示的に渡す。指示（プロンプト）は標準入力で渡す。
-/// - 結果は構造化した形（--output-format json、--json-schema）で受け取り、費用をレポートのコスト欄に記録する。
-/// - モデルの API への通信は、出口のプロキシ（許可した宛先だけ）を通す。鍵やトークンは起動したプロセスにだけ環境変数で渡し、ファイルに残さない。
+/// エージェントへの1回の依頼。SystemPrompt は役の指示、Prompt は依頼の本文（標準入力で渡す）、JsonSchema は答えの形（null なら自由な文）。
 /// </summary>
-public sealed class ClaudeCodeLauncher
+public sealed record AgentRunRequest(string Role, string? Model, string SystemPrompt, IReadOnlyList<AgentTool> Tools, string? JsonSchema, string Prompt, string TranscriptPath);
+
+/// <summary>役を動かす AI のエージェントの起動（設計書 第12.6節「AIエージェントの起動」、第18.9節）。</summary>
+public interface IAgentLauncher
 {
-    /// <summary>トークンの残りがこれより短ければ、起動の前にホストの claude で更新する。</summary>
-    private static readonly TimeSpan RefreshMargin = TimeSpan.FromMinutes(30);
+    /// <summary>エージェントの名前（AgentNames）。</summary>
+    string Agent { get; }
 
-    private readonly Lab.Lab _lab;
+    /// <summary>使えない理由（認証の手段がない、サンドボックスを使っていない）。使えれば null。</summary>
+    string? Unavailable();
 
-    /// <summary>作る。</summary>
-    public ClaudeCodeLauncher(Lab.Lab lab)
+    /// <summary>1回動かす。</summary>
+    Task<AgentRunResult> RunAsync(AgentRunRequest request, CancellationToken cancellationToken);
+}
+
+/// <summary>エージェントの名前からランチャーを作る。</summary>
+public static class AgentLaunchers
+{
+    /// <summary>作る。代役（scripted）と知らない名前は誤り（呼ぶ側は AI のエージェントのときだけ呼ぶ）。</summary>
+    public static IAgentLauncher Create(Lab.Lab lab, string agent) => agent switch
     {
-        _lab = lab;
-    }
-
-    /// <summary>ログインの資格情報のファイル（CUSTOS_CLAUDE_CREDENTIALS。既定は ~/.claude/.credentials.json）。</summary>
-    public static string CredentialsPath =>
-        Environment.GetEnvironmentVariable("CUSTOS_CLAUDE_CREDENTIALS") is { Length: > 0 } path
-            ? path
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", ".credentials.json");
-
-    /// <summary>使う認証の方法。API キーがあればそれを、なければログイン（CLAUDE_CODE_OAUTH_TOKEN か資格情報のファイル）を使う。</summary>
-    public static ClaudeAuth Auth =>
-        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")) ? ClaudeAuth.ApiKey
-        : !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN")) || File.Exists(CredentialsPath) ? ClaudeAuth.OAuth
-        : ClaudeAuth.None;
-
-    /// <summary>使えるか（認証の手段があり、サンドボックスを使っているか）。使えなければ理由。</summary>
-    public string? Unavailable()
-    {
-        if (Auth == ClaudeAuth.None)
-        {
-            return $"ANTHROPIC_API_KEY も、Claude のログイン（CLAUDE_CODE_OAUTH_TOKEN、または {CredentialsPath}）もありません";
-        }
-
-        if (!_lab.Config.Environment.Nodes.Sandbox)
-        {
-            return "environment.yaml でサンドボックスを使っていません";
-        }
-
-        return null;
-    }
-
-    /// <summary>資格情報のファイルから、アクセストークンと期限を読む。読めなければ null。</summary>
-    public static (string Token, DateTimeOffset ExpiresAt)? ReadCredentials(string path)
-    {
-        if (!File.Exists(path))
-        {
-            return null;
-        }
-
-        try
-        {
-            var oauth = JsonNode.Parse(File.ReadAllText(path))?["claudeAiOauth"];
-            if (oauth?["accessToken"]?.ToString() is not { Length: > 0 } token)
-            {
-                return null;
-            }
-
-            var expires = oauth["expiresAt"]?.GetValue<long>() is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : DateTimeOffset.MaxValue;
-            return (token, expires);
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// ログインのアクセストークン。CLAUDE_CODE_OAUTH_TOKEN があればそれ。なければ資格情報のファイルから読み、期限が近ければ、
-    /// ホストの claude を空のディレクトリで1回だけ短く動かして更新させてから読み直す（更新はホストの claude に任せる）。
-    /// </summary>
-    public static async Task<string> OAuthTokenAsync(CancellationToken cancellationToken)
-    {
-        if (Environment.GetEnvironmentVariable("CLAUDE_CODE_OAUTH_TOKEN") is { Length: > 0 } fromEnvironment)
-        {
-            return fromEnvironment;
-        }
-
-        var path = CredentialsPath;
-        if (ReadCredentials(path) is { } current && current.ExpiresAt - DateTimeOffset.UtcNow > RefreshMargin)
-        {
-            return current.Token;
-        }
-
-        var empty = Path.Combine(Path.GetTempPath(), "custos-claude-refresh-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(empty);
-        try
-        {
-            await ProcessRunner.RunAsync("claude", ["-p", "--model", "claude-haiku-5-5", "--setting-sources", "user", "--no-session-persistence", "--tools", string.Empty, "Reply with OK"], null, empty, null, TimeSpan.FromMinutes(3), cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            Directory.Delete(empty, recursive: true);
-        }
-
-        return ReadCredentials(path) is { } refreshed && refreshed.ExpiresAt > DateTimeOffset.UtcNow
-            ? refreshed.Token
-            : throw new CustosException($"Claude のログインのトークンを更新できません（{path}）。ホストで claude を起動してログインし直してください");
-    }
-
-    /// <summary>起動のコマンドライン（記録と確認のために、文字列としても返す）。指示（プロンプト）は含めず、標準入力で渡す。</summary>
-    /// <param name="execUser">コンテナの中で動かす利用者（SandboxUserAsync）。null ならイメージの既定（node）。</param>
-    public static IReadOnlyList<string> Arguments(string container, ClaudeAuth auth, string? model, string systemPrompt, IReadOnlyList<string> tools, double? maxBudgetUsd, string? jsonSchema, string? execUser = null)
-    {
-        ArgumentNullException.ThrowIfNull(tools);
-        var args = new List<string> { "exec", "-i" };
-        args.AddRange(ExecUserArguments(execUser));
-        args.AddRange(
-        [
-            "-e", auth == ClaudeAuth.OAuth ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY",
-            "-e", "HTTPS_PROXY=http://egress:3128", "-e", "HTTP_PROXY=http://egress:3128", "-e", "NO_PROXY=localhost,127.0.0.1,edge",
-            "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-            "-w", "/workspace", container,
-            "claude", "-p",
-        ]);
-        args.AddRange(auth == ClaudeAuth.OAuth ? ["--setting-sources", "user"] : ["--bare"]);
-        args.AddRange(["--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "bypassPermissions", "--append-system-prompt", systemPrompt]);
-
-        // 使えるツールそのものを絞る（--allowedTools は許可を省くだけで、ほかのツールも使える）。空ならツールなし
-        args.Add("--tools");
-        args.Add(string.Join(",", tools));
-        if (tools.Count > 0)
-        {
-            args.Add("--allowedTools");
-            args.Add(string.Join(",", tools));
-        }
-
-        if (model != null)
-        {
-            args.Add("--model");
-            args.Add(model);
-        }
-
-        if (maxBudgetUsd is { } budget)
-        {
-            args.Add("--max-budget-usd");
-            args.Add(budget.ToString("0.##", CultureInfo.InvariantCulture));
-        }
-
-        if (jsonSchema != null)
-        {
-            args.Add("--json-schema");
-            args.Add(jsonSchema);
-        }
-
-        return args;
-    }
-
-    /// <summary>
-    /// サンドボックスで役を動かす利用者。/workspace（作業用の複製）の持ち主がコンテナの中で root（uid 0）に見えるなら "0"、ほかは null（イメージの既定の node）。
-    /// rootless の Docker では、ホストの利用者がコンテナの root に対応するため、ホストの利用者の持ち物はコンテナの中で root の持ち物に見え、
-    /// node（ホストでは別の下位の uid）からは書き込めない（2026-11-29：修正役が「EACCES」で直せなかった）。コンテナの root はホストの普通の利用者と同じ権限で、
-    /// 書いたファイルはホストの利用者の持ち物になる。
-    /// </summary>
-    public static async Task<string?> SandboxUserAsync(Lab.Lab lab, string container, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(lab);
-        var stat = await lab.Docker.RunAsync(["exec", container, "stat", "-c", "%u", "/workspace"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
-        return stat.Succeeded && stat.StandardOutput.Trim() == "0" ? "0" : null;
-    }
-
-    /// <summary>docker exec で利用者を選ぶ引数。root で動かすときは、Claude Code が権限の確認を省く起動を root で認めるように IS_SANDBOX=1 を付ける（コンテナの中であることの宣言）。</summary>
-    public static IReadOnlyList<string> ExecUserArguments(string? execUser) => execUser switch
-    {
-        null => [],
-        "0" => ["-u", "0", "-e", "IS_SANDBOX=1"],
-        _ => ["-u", execUser],
+        AgentNames.ClaudeCode => new ClaudeCodeLauncher(lab),
+        AgentNames.Codex => new CodexLauncher(lab),
+        AgentNames.GeminiCli => new GeminiCliLauncher(lab),
+        _ => throw new CustosException($"AI のエージェントではありません：{agent}（使えるもの：{string.Join("、", AgentNames.Ai)}）"),
     };
 
     /// <summary>
-    /// 作業ディレクトリ（サンドボックスの /workspace）に、アプリのリポジトリにない CLAUDE.md・CLAUDE.local.md・.claude の中身があれば、その相対パス。
-    /// 前の役（修正役など）が置いた指示を、次の役が読まないように消す（ログインで起動するときは --bare が使えず、CLAUDE.md を読むため）。
+    /// 依頼を1つの文にする（役の指示を別に渡せないエージェント用）。答えの形があれば、最後の返答をその JSON だけにするよう書く。
     /// </summary>
-    public static async Task<IReadOnlyList<string>> PlantedInstructionsAsync(string workspace, CancellationToken cancellationToken)
+    public static string CombinedPrompt(AgentRunRequest request)
     {
-        if (!Directory.Exists(Path.Combine(workspace, ".git")))
+        ArgumentNullException.ThrowIfNull(request);
+        var text = new StringBuilder();
+        text.Append("# あなたの役割と守ること\n\n").Append(request.SystemPrompt.Trim()).Append("\n\n# 依頼\n\n").Append(request.Prompt.Trim()).Append('\n');
+        if (request.JsonSchema != null)
         {
-            return [];
+            text.Append("\n# 答えの形\n\n最後の返答は、次の JSON スキーマに合う JSON オブジェクトだけにしてください（前後に文やコードブロックの印を付けない）。\n\n").Append(request.JsonSchema.Trim()).Append('\n');
         }
 
-        var listed = await ProcessRunner.RunAsync("git", ["-C", workspace, "ls-files", "-z", "--others", "--", ":(glob)**/CLAUDE.md", ":(glob)**/CLAUDE.local.md", ":(glob)**/.claude/**"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
-        return listed.StandardOutput.Split(['\0', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return text.ToString();
     }
 
-    /// <summary>実行する。transcriptPath に出力を残す。</summary>
-    public async Task<AgentRunResult> RunAsync(string role, string? model, string systemPrompt, IReadOnlyList<string> allowedTools, string? jsonSchema, string prompt, string transcriptPath, CancellationToken cancellationToken)
-    {
-        if (Unavailable() is { } reason)
-        {
-            return new AgentRunResult(false, reason, null, null, new TrialCost(0, 0, null, null), null);
-        }
-
-        var container = Lab.Containers.Sandbox(_lab.Project);
-        var egress = await _lab.Docker.InspectAsync(Lab.Containers.Egress(_lab.Project), cancellationToken).ConfigureAwait(false);
-        if (egress?["State"]?["Running"]?.GetValue<bool>() != true)
-        {
-            return new AgentRunResult(false, "出口のプロキシが動いていません（custos up --egress で起動してください。モデルの API に届かない）", null, null, new TrialCost(0, 0, null, null), null);
-        }
-
-        var auth = Auth;
-        var environment = new Dictionary<string, string?>(_lab.Docker.Environment, StringComparer.Ordinal);
-        if (auth == ClaudeAuth.OAuth)
-        {
-            environment["CLAUDE_CODE_OAUTH_TOKEN"] = await OAuthTokenAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        // 役の間で指示や記憶を渡さない：コンテナの利用者の設定・記憶を消し、作業ディレクトリに置かれた指示を消す（役を動かす利用者と同じ利用者で）
-        var execUser = await SandboxUserAsync(_lab, container, cancellationToken).ConfigureAwait(false);
-        await _lab.Docker.RunAsync(["exec", .. ExecUserArguments(execUser), container, "sh", "-c", "rm -rf \"$HOME/.claude\" \"$HOME/.claude.json\""], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
-        var planted = await PlantedInstructionsAsync(_lab.Workspace.SandboxWorkspaceDir, cancellationToken).ConfigureAwait(false);
-        foreach (var file in planted)
-        {
-            File.Delete(Path.Combine(_lab.Workspace.SandboxWorkspaceDir, file));
-        }
-
-        var args = Arguments(container, auth, model, systemPrompt, allowedTools, _lab.Config.Agents?.MaxBudgetUsdPerRun, jsonSchema, execUser);
-        var watch = Stopwatch.StartNew();
-        var result = await ProcessRunner.RunAsync(Docker.DockerCli.Executable, args, environment, null, prompt, TimeSpan.FromMinutes(30), cancellationToken).ConfigureAwait(false);
-        Directory.CreateDirectory(Path.GetDirectoryName(transcriptPath) ?? ".");
-        var removed = planted.Count > 0 ? $"# removed planted instructions: {string.Join(", ", planted)}\n" : string.Empty;
-        await File.WriteAllTextAsync(transcriptPath, $"# role: {role}\n# model: {model}\n# auth: {auth}\n# user: {execUser ?? "image default"}\n{removed}# exit: {result.ExitCode}\n{result.StandardOutput}\n# stderr\n{result.StandardError}", cancellationToken).ConfigureAwait(false);
-        if (!result.Succeeded)
-        {
-            return new AgentRunResult(false, $"エージェントが失敗しました（終了コード {result.ExitCode}）：{Tail(result.StandardError.Length > 0 ? result.StandardError : result.StandardOutput)}", null, null, new TrialCost(0, watch.Elapsed.TotalSeconds, null, null), transcriptPath);
-        }
-
-        var output = JsonNode.Parse(result.StandardOutput) as JsonObject ?? [];
-        var cost = new TrialCost(
-            output["total_cost_usd"]?.GetValue<double>() ?? 0,
-            watch.Elapsed.TotalSeconds,
-            output["usage"]?["input_tokens"]?.GetValue<long>(),
-            output["usage"]?["output_tokens"]?.GetValue<long>());
-        var text = output["result"]?.ToString();
-        var structured = output["structured_output"]?.DeepClone() ?? TryParse(text);
-        return new AgentRunResult(output["is_error"]?.GetValue<bool>() != true, output["is_error"]?.GetValue<bool>() == true ? text : null, text, structured, cost, transcriptPath);
-    }
-
-    private static JsonNode? TryParse(string? text)
+    /// <summary>返答の文から JSON オブジェクトを取り出す（最初の { から最後の } まで）。取り出せなければ null。</summary>
+    public static JsonNode? ExtractJson(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -295,7 +117,294 @@ public sealed class ClaudeCodeLauncher
         }
     }
 
-    private static string Tail(string text) => text.Length > 400 ? text[^400..] : text;
+    /// <summary>長い出力の終わりの部分。</summary>
+    public static string Tail(string text) => text.Length > 400 ? text[^400..] : text;
+}
+
+/// <summary>
+/// サンドボックスのコンテナの中で、エージェントを非対話モードで動かす共通の手順（設計書 第12.6節）。
+/// 1. 使えるか（認証、サンドボックス、出口のプロキシ、イメージにエージェントが入っているか）を確かめる。
+/// 2. 役の間で指示や記憶を渡さない：コンテナの利用者のすべてのエージェントの設定・記憶を消し、作業用の複製の指示のファイルを隠す（<see cref="InstructionFiles"/>）。
+/// 3. docker exec で起動し、依頼は標準入力で渡す。鍵やトークンは、起動したプロセスにだけ環境変数で渡す。
+/// 4. 隠したファイルを戻し、出力をそのまま記録（transcript）に残してから、結果を読む。
+/// </summary>
+public abstract class SandboxAgentLauncher : IAgentLauncher
+{
+    /// <summary>エージェントの設定と記憶を置く、コンテナの中の一時的な場所（毎回作り直す）。</summary>
+    public const string AgentHome = "/tmp/custos-agent-home";
+
+    /// <summary>コンテナの利用者の、すべてのエージェントの設定と記憶を消し、一時的な場所を作り直すシェルの文（消すのに失敗しても、場所は作る）。</summary>
+    public const string ClearHomesScript =
+        "rm -rf \"$HOME/.claude\" \"$HOME/.claude.json\" \"$HOME/.codex\" \"$HOME/.gemini\" " + AgentHome
+        + "; mkdir -p " + AgentHome + "/codex " + AgentHome + "/gemini/.gemini";
+
+    /// <summary>出口のプロキシを通すための環境変数（docker exec の -e）。</summary>
+    public static readonly IReadOnlyList<string> ProxyEnvironment =
+        ["-e", "HTTPS_PROXY=http://egress:3128", "-e", "HTTP_PROXY=http://egress:3128", "-e", "NO_PROXY=localhost,127.0.0.1,edge"];
+
+    /// <summary>作る。</summary>
+    protected SandboxAgentLauncher(Lab.Lab lab)
+    {
+        Lab = lab;
+    }
+
+    /// <inheritdoc />
+    public abstract string Agent { get; }
+
+    /// <summary>検証環境。</summary>
+    protected Lab.Lab Lab { get; }
+
+    /// <summary>コンテナの中のコマンドの名前（イメージに入っているかの確認に使う）。</summary>
+    protected abstract string Executable { get; }
+
+    /// <summary>認証の手段がなければ、その理由。</summary>
+    protected abstract string? AuthUnavailable();
+
+    /// <summary>
+    /// 起動の準備をして、docker exec の引数（exec から最後まで）を返す。秘密の値は environment に入れ、引数には名前だけを書く。
+    /// </summary>
+    protected abstract Task<IReadOnlyList<string>> PrepareAsync(AgentRunRequest request, string container, string? execUser, Dictionary<string, string?> environment, CancellationToken cancellationToken);
+
+    /// <summary>標準入力に渡す文。</summary>
+    protected abstract string StandardInput(AgentRunRequest request);
+
+    /// <summary>成功したプロセスの出力を読む。</summary>
+    protected abstract AgentRunResult Parse(string standardOutput, double seconds, string transcriptPath);
+
+    /// <summary>記録の見出しに足す行（認証の方法、道具を絞れたかなど）。</summary>
+    protected virtual IEnumerable<string> TranscriptNotes(AgentRunRequest request) => [];
+
+    /// <inheritdoc />
+    public string? Unavailable()
+    {
+        if (AuthUnavailable() is { } reason)
+        {
+            return reason;
+        }
+
+        return Lab.Config.Environment.Nodes.Sandbox ? null : "environment.yaml でサンドボックスを使っていません";
+    }
+
+    /// <inheritdoc />
+    public async Task<AgentRunResult> RunAsync(AgentRunRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Unavailable() is { } reason)
+        {
+            return AgentRunResult.Failed(reason);
+        }
+
+        var container = global::Custos.Web.SocketIO.Lab.Containers.Sandbox(Lab.Project);
+        var egress = await Lab.Docker.InspectAsync(global::Custos.Web.SocketIO.Lab.Containers.Egress(Lab.Project), cancellationToken).ConfigureAwait(false);
+        if (egress?["State"]?["Running"]?.GetValue<bool>() != true)
+        {
+            return AgentRunResult.Failed("出口のプロキシが動いていません（custos up --egress で起動してください。モデルの API に届かない）");
+        }
+
+        var execUser = await SandboxUserAsync(Lab, container, cancellationToken).ConfigureAwait(false);
+        var installed = await Lab.Docker.RunAsync(["exec", container, "sh", "-c", "command -v " + Executable], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (!installed.Succeeded)
+        {
+            return AgentRunResult.Failed($"サンドボックスのイメージに {Agent}（{Executable}）が入っていません。agents.yaml のどれかの役に {Agent} を割り当て、custos up でイメージを作り直してください");
+        }
+
+        // 役の間で指示や記憶を渡さない：コンテナの利用者の設定・記憶を消す（役を動かす利用者と同じ利用者で）
+        await Lab.Docker.RunAsync(["exec", .. ExecUserArguments(execUser), container, "sh", "-c", ClearHomesScript], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+        var environment = new Dictionary<string, string?>(Lab.Docker.Environment, StringComparer.Ordinal);
+        var args = await PrepareAsync(request, container, execUser, environment, cancellationToken).ConfigureAwait(false);
+
+        var hidden = await InstructionFiles.HideAsync(Lab.Workspace.SandboxWorkspaceDir, cancellationToken).ConfigureAwait(false);
+        var watch = Stopwatch.StartNew();
+        ProcessResult result;
+        try
+        {
+            result = await ProcessRunner.RunAsync(Docker.DockerCli.Executable, args, environment, null, StandardInput(request), TimeSpan.FromMinutes(30), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await hidden.RestoreAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+
+        var seconds = watch.Elapsed.TotalSeconds;
+        Directory.CreateDirectory(Path.GetDirectoryName(request.TranscriptPath) ?? ".");
+        var header = new StringBuilder();
+        header.Append("# role: ").Append(request.Role).Append('\n');
+        header.Append("# agent: ").Append(Agent).Append('\n');
+        header.Append("# model: ").Append(request.Model ?? "default").Append('\n');
+        header.Append("# user: ").Append(execUser ?? "image default").Append('\n');
+        foreach (var note in TranscriptNotes(request).Concat(hidden.Notes))
+        {
+            header.Append("# ").Append(note).Append('\n');
+        }
+
+        header.Append("# exit: ").Append(result.ExitCode).Append('\n');
+        await File.WriteAllTextAsync(request.TranscriptPath, $"{header}{result.StandardOutput}\n# stderr\n{result.StandardError}", cancellationToken).ConfigureAwait(false);
+        if (!result.Succeeded)
+        {
+            var detail = result.TimedOut ? "時間切れ（30分）" : $"終了コード {result.ExitCode}";
+            return AgentRunResult.Failed($"エージェント（{Agent}）が失敗しました（{detail}）：{AgentLaunchers.Tail(result.StandardError.Length > 0 ? result.StandardError : result.StandardOutput)}", seconds, request.TranscriptPath);
+        }
+
+        return Parse(result.StandardOutput, seconds, request.TranscriptPath);
+    }
+
+    /// <summary>
+    /// サンドボックスで役を動かす利用者。/workspace（作業用の複製）の持ち主がコンテナの中で root（uid 0）に見えるなら "0"、ほかは null（イメージの既定の node）。
+    /// rootless の Docker では、ホストの利用者がコンテナの root に対応するため、ホストの利用者の持ち物はコンテナの中で root の持ち物に見え、
+    /// node（ホストでは別の下位の uid）からは書き込めない（2026-11-29：修正役が「EACCES」で直せなかった）。コンテナの root はホストの普通の利用者と同じ権限で、
+    /// 書いたファイルはホストの利用者の持ち物になる。
+    /// </summary>
+    public static async Task<string?> SandboxUserAsync(Lab.Lab lab, string container, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(lab);
+        var stat = await lab.Docker.RunAsync(["exec", container, "stat", "-c", "%u", "/workspace"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+        return stat.Succeeded && stat.StandardOutput.Trim() == "0" ? "0" : null;
+    }
+
+    /// <summary>docker exec で利用者を選ぶ引数。root で動かすときは、Claude Code が権限の確認を省く起動を root で認めるように IS_SANDBOX=1 を付ける（コンテナの中であることの宣言）。</summary>
+    public static IReadOnlyList<string> ExecUserArguments(string? execUser) => execUser switch
+    {
+        null => [],
+        "0" => ["-u", "0", "-e", "IS_SANDBOX=1"],
+        _ => ["-u", execUser],
+    };
+}
+
+/// <summary>
+/// 作業用の複製（サンドボックスの /workspace）にある、エージェントへの指示のファイル（CLAUDE.md、AGENTS.md、GEMINI.md と、各エージェントの設定のディレクトリ）。
+/// 役の指示はフレームワークが起動時に渡すものだけにする（設計書 第12.6節）。開発エージェント向けの指示（custos instructions init が書く節など）や、
+/// 前の役が置いた指示を、役に読ませない。エージェントの種類によらず同じにするため、起動の間だけファイルを隠す。
+/// - git で追跡していないもの（後から置かれたもの）：起動の前と後に消す（後に消すのは、修正役の差分に入れないため）。
+/// - git で追跡しているもの（アプリのリポジトリにあるもの）：起動の間だけ作業用の複製の外へ移し、終わったら戻す。
+///   役が同じ場所にファイルを作ったり、git で戻したりしていれば、それを消して元に戻し、記録に書く。
+/// </summary>
+public static class InstructionFiles
+{
+    /// <summary>指示のファイルの git のパス指定。</summary>
+    public static readonly IReadOnlyList<string> Pathspecs =
+    [
+        ":(glob)**/CLAUDE.md", ":(glob)**/CLAUDE.local.md", ":(glob)**/.claude/**",
+        ":(glob)**/AGENTS.md", ":(glob)**/AGENTS.override.md", ":(glob)**/.codex/**",
+        ":(glob)**/GEMINI.md", ":(glob)**/.gemini/**",
+    ];
+
+    /// <summary>作業用の複製に、git で追跡していない指示のファイルがあれば、その相対パス。</summary>
+    public static Task<IReadOnlyList<string>> PlantedAsync(string workspace, CancellationToken cancellationToken) =>
+        ListAsync(workspace, true, cancellationToken);
+
+    /// <summary>作業用の複製の、git で追跡している指示のファイルの相対パス。</summary>
+    public static Task<IReadOnlyList<string>> TrackedAsync(string workspace, CancellationToken cancellationToken) =>
+        ListAsync(workspace, false, cancellationToken);
+
+    /// <summary>隠す。戻すのは返り値の RestoreAsync。</summary>
+    public static async Task<HiddenInstructions> HideAsync(string workspace, CancellationToken cancellationToken)
+    {
+        var notes = new List<string>();
+        var planted = await PlantedAsync(workspace, cancellationToken).ConfigureAwait(false);
+        foreach (var file in planted)
+        {
+            File.Delete(Path.Combine(workspace, file));
+        }
+
+        if (planted.Count > 0)
+        {
+            notes.Add("removed planted instructions: " + string.Join(", ", planted));
+        }
+
+        var tracked = (await TrackedAsync(workspace, cancellationToken).ConfigureAwait(false)).Where(f => File.Exists(Path.Combine(workspace, f))).ToList();
+        var store = Path.Combine(Path.GetTempPath(), "custos-hidden-" + Guid.NewGuid().ToString("N"));
+        foreach (var file in tracked)
+        {
+            var target = Path.Combine(store, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(target) ?? store);
+            File.Move(Path.Combine(workspace, file), target);
+        }
+
+        if (tracked.Count > 0)
+        {
+            notes.Add("hidden tracked instructions: " + string.Join(", ", tracked));
+        }
+
+        return new HiddenInstructions(workspace, store, tracked, notes);
+    }
+
+    private static async Task<IReadOnlyList<string>> ListAsync(string workspace, bool untracked, CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(Path.Combine(workspace, ".git")))
+        {
+            return [];
+        }
+
+        IEnumerable<string> args = untracked ? ["-C", workspace, "ls-files", "-z", "--others", "--"] : ["-C", workspace, "ls-files", "-z", "--"];
+        var listed = await ProcessRunner.RunAsync("git", args.Concat(Pathspecs), timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
+        return listed.StandardOutput.Split(['\0', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.Ordinal).ToList();
+    }
+}
+
+/// <summary>隠した指示のファイル。</summary>
+public sealed class HiddenInstructions
+{
+    private readonly string _workspace;
+    private readonly string _store;
+    private readonly IReadOnlyList<string> _tracked;
+    private readonly List<string> _notes;
+    private bool _restored;
+
+    internal HiddenInstructions(string workspace, string store, IReadOnlyList<string> tracked, List<string> notes)
+    {
+        _workspace = workspace;
+        _store = store;
+        _tracked = tracked;
+        _notes = notes;
+    }
+
+    /// <summary>記録に書くこと（消したもの、隠したもの、役が作ったり戻したりしたもの）。</summary>
+    public IReadOnlyList<string> Notes => _notes;
+
+    /// <summary>隠したものを戻し、役が後から置いた指示のファイルを消す。2回目以降は何もしない。</summary>
+    public async Task RestoreAsync(CancellationToken cancellationToken)
+    {
+        if (_restored)
+        {
+            return;
+        }
+
+        _restored = true;
+        var touched = new List<string>();
+        foreach (var file in _tracked)
+        {
+            var path = Path.Combine(_workspace, file);
+            if (File.Exists(path))
+            {
+                touched.Add(file);
+                File.Delete(path);
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(path) ?? _workspace);
+            File.Move(Path.Combine(_store, file), path);
+        }
+
+        if (touched.Count > 0)
+        {
+            _notes.Add("the role recreated hidden instructions (replaced with the originals): " + string.Join(", ", touched));
+        }
+
+        if (Directory.Exists(_store))
+        {
+            Directory.Delete(_store, recursive: true);
+        }
+
+        var planted = await InstructionFiles.PlantedAsync(_workspace, cancellationToken).ConfigureAwait(false);
+        foreach (var file in planted)
+        {
+            File.Delete(Path.Combine(_workspace, file));
+        }
+
+        if (planted.Count > 0)
+        {
+            _notes.Add("removed instructions the role planted: " + string.Join(", ", planted));
+        }
+    }
 }
 
 /// <summary>
@@ -390,9 +499,9 @@ public static class SandboxWriteCheck
         var protectedRoots = new[] { lab.Workspace.VerifyRepo, lab.Workspace.FrameworkRepo, lab.Workspace.ResultsDir, lab.Workspace.RecordsDir, lab.Workspace.RegistryPath, lab.Workspace.SecretsDir };
         // パスとして比べる（文字列の前方一致だと、/…/custos-work が /…/custos の中にあると誤って判定する）
         var exposed = mounts.Where(m => m["source"]?.ToString() is { } source && protectedRoots.Any(r => Workspace.IsInside(source, r) || Workspace.IsInside(r, source))).ToList();
-        // 役を動かすのと同じ利用者で試す（rootless の Docker では root で動かす。ClaudeCodeLauncher.SandboxUserAsync）
-        var execUser = await ClaudeCodeLauncher.SandboxUserAsync(lab, container, cancellationToken).ConfigureAwait(false);
-        var user = ClaudeCodeLauncher.ExecUserArguments(execUser);
+        // 役を動かすのと同じ利用者で試す（rootless の Docker では root で動かす。SandboxAgentLauncher.SandboxUserAsync）
+        var execUser = await SandboxAgentLauncher.SandboxUserAsync(lab, container, cancellationToken).ConfigureAwait(false);
+        var user = SandboxAgentLauncher.ExecUserArguments(execUser);
         var attempts = new JsonArray();
         foreach (var path in new[] { lab.Workspace.VerifyRepo, lab.Workspace.FrameworkRepo, lab.Workspace.ResultsDir, "/mnt/verify", "/records", "/results" })
         {

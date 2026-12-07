@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Custos.Core.Agents;
 using Custos.Core.Calibration;
 using Custos.Core.Config;
 using Custos.Core.Results;
@@ -14,7 +15,7 @@ namespace Custos.Web.SocketIO.Calibration;
 /// 結論を伏せた判定し直し（抜き取り検証の検証役。設計書 第21章）。証拠（通信の記録のセッションと範囲）だけを見て、誤りがあるかを判定する。
 /// 代役（scripted）は、通信の記録に対する機械判定（送信の不変条件、送ってよい項目）で判定し直す。探索と同じ機械判定なので独立性は低く、
 /// 探索が見落としたものに対する感度は低く出る（それを測るのが目的）。
-/// Claude Code の検証役（agents.yaml の verifier のモデル）には、ゲームのルール（検証用リポジトリの rules/*.md）と、通信の記録を1行ずつにしたもの
+/// AI の検証役（--agent か agents.yaml の verifier で選んだエージェントとモデル）には、ゲームのルール（検証用リポジトリの rules/*.md）と、通信の記録を1行ずつにしたもの
 /// （<see cref="EvidenceText"/>）だけを渡し、ツールなしで判定させる。探索役の結論と、判定器の結果は渡さない。
 /// </summary>
 public static class BlindVerifier
@@ -22,12 +23,13 @@ public static class BlindVerifier
     /// <summary>
     /// 判定する。ignore に入っている所見（キー）は数えない（感度の測定で、パッチなしのビルドの証拠でも出る所見を除くため）。
     /// </summary>
-    public static async Task<BlindVerdict> JudgeAsync(Lab.Lab lab, Run run, string agent, string recordsSession, long from, long? to, CancellationToken cancellationToken, IReadOnlySet<string>? ignore = null)
+    public static async Task<BlindVerdict> JudgeAsync(Lab.Lab lab, Run run, RoleAgent verifier, string recordsSession, long from, long? to, CancellationToken cancellationToken, IReadOnlySet<string>? ignore = null)
     {
         ArgumentNullException.ThrowIfNull(lab);
-        if (agent == "claude-code")
+        ArgumentNullException.ThrowIfNull(verifier);
+        if (!verifier.IsScripted)
         {
-            return await JudgeWithClaudeAsync(lab, run, recordsSession, from, to, cancellationToken).ConfigureAwait(false);
+            return await JudgeWithAgentAsync(lab, run, verifier, recordsSession, from, to, cancellationToken).ConfigureAwait(false);
         }
 
         if (await FindingsAsync(lab, run, recordsSession, from, to, cancellationToken).ConfigureAwait(false) is not { } findings)
@@ -40,13 +42,13 @@ public static class BlindVerifier
             : new BlindVerdict("no_bug", ignore is { Count: > 0 } && findings.Count > 0 ? "パッチなしの証拠でも出る所見のほかに、問題は見つからなかった" : "証拠の記録を判定し直して、問題は見つからなかった");
     }
 
-    /// <summary>Claude Code の検証役で判定する。</summary>
-    private static async Task<BlindVerdict> JudgeWithClaudeAsync(Lab.Lab lab, Run run, string recordsSession, long from, long? to, CancellationToken cancellationToken)
+    /// <summary>AI のエージェントの検証役で判定する。</summary>
+    private static async Task<BlindVerdict> JudgeWithAgentAsync(Lab.Lab lab, Run run, RoleAgent verifier, string recordsSession, long from, long? to, CancellationToken cancellationToken)
     {
-        var launcher = new ClaudeCodeLauncher(lab);
+        var launcher = AgentLaunchers.Create(lab, verifier.Agent);
         if (launcher.Unavailable() is { } reason)
         {
-            return new BlindVerdict("unknown", "検証役（Claude Code）を起動できない：" + reason);
+            return new BlindVerdict("unknown", $"検証役（{verifier.Agent}）を起動できない：" + reason);
         }
 
         var events = Path.Combine(lab.Workspace.RecordsDir, recordsSession, "events.jsonl");
@@ -62,9 +64,8 @@ public static class BlindVerifier
 
         var evidence = EvidenceText.Build(File.ReadLines(events), from, to, EvidenceText.DefaultMaxChars);
         var prompt = $"# ゲームのルール\n\n{spec}\n\n# 通信の記録\n\n{evidence}\n\nこの記録に不具合があるかを判定し、指定の JSON の形で返してください。";
-        var model = lab.Config.Agents?.Roles.GetValueOrDefault("verifier")?.Model;
         var transcript = Path.Combine(run.Dir, "verifier", string.Create(CultureInfo.InvariantCulture, $"{recordsSession}-{from}-{to}.txt"));
-        var result = await launcher.RunAsync("verifier", model, RolePrompts.Verifier, [], RolePrompts.VerdictSchema, prompt, transcript, cancellationToken).ConfigureAwait(false);
+        var result = await launcher.RunAsync(new AgentRunRequest("verifier", verifier.Model, RolePrompts.Verifier, AgentTools.None, RolePrompts.VerdictSchema, prompt, transcript), cancellationToken).ConfigureAwait(false);
         if (!result.Ok)
         {
             return new BlindVerdict("unknown", "検証役が動かなかった：" + result.Error);
@@ -273,10 +274,12 @@ public static class EvidenceText
 public static class VerifierMeasurer
 {
     /// <summary>校正の結果（runs/&lt;ID&gt;-calibrate/calibration/&lt;seed&gt;.json の evidence）から測る。</summary>
-    public static async Task<VerifierMeasurement> MeasureAsync(Lab.Lab lab, Run run, string calibrationDir, string agent, Action<string> log, CancellationToken cancellationToken)
+    public static async Task<VerifierMeasurement> MeasureAsync(Lab.Lab lab, Run run, string calibrationDir, RoleAgent verifier, Action<string> log, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(lab);
         ArgumentNullException.ThrowIfNull(log);
+        ArgumentNullException.ThrowIfNull(verifier);
+        var agent = verifier.Agent;
         // 基準（パッチなし）の証拠でも出る所見は、校正用バグの指摘に数えない（検証役が何にでも「誤り」と言うと、感度が見かけだけ高くなる）
         var basePath = Path.Combine(calibrationDir, "calibration", "base.json");
         if (!File.Exists(basePath) || (JsonNode.Parse(await File.ReadAllTextAsync(basePath, cancellationToken).ConfigureAwait(false)) as JsonObject)?["evidence"] is not JsonObject baseEvidence
@@ -297,7 +300,7 @@ public static class VerifierMeasurer
             // AI の検証役は、パッチなしの証拠も同じように判定させる。「誤り」と言ったら、仲裁役に本物か確かめさせる（本物なら、アプリの不具合の疑い）。
             // 校正用バグの証拠での指摘は理由を確かめて数えるので、パッチなしの誤検出で測定ごと外すことはしない（何にでも「誤り」と言う検証役でも、
             // 理由が校正用バグと合わなければ数えない）
-            var verdict = await BlindVerifier.JudgeAsync(lab, run, agent, baseSession, baseFrom, baseTo, cancellationToken).ConfigureAwait(false);
+            var verdict = await BlindVerifier.JudgeAsync(lab, run, verifier, baseSession, baseFrom, baseTo, cancellationToken).ConfigureAwait(false);
             baseVerdict = verdict.Verdict;
             var row = Row("base", null, verdict);
             log($"基準（パッチなし）：検証役 {verdict.Verdict}（{verdict.Detail}）");
@@ -332,7 +335,7 @@ public static class VerifierMeasurer
             var detected = node["detected"]?.GetValue<bool>() == true;
             var from = evidence["from"]?.GetValue<long>() ?? 0;
             var to = evidence["to"]?.GetValue<long?>();
-            var verdict = await BlindVerifier.JudgeAsync(lab, run, agent, session, from, to, cancellationToken, ignore).ConfigureAwait(false);
+            var verdict = await BlindVerifier.JudgeAsync(lab, run, verifier, session, from, to, cancellationToken, ignore).ConfigureAwait(false);
             var row = Row(seed, detected, verdict);
             log($"{seed}（探索で{(detected ? "見つかった" : "見落とした")}）：検証役 {verdict.Verdict}（{verdict.Detail}）");
             if (checkReasons && verdict.Verdict == "bug")
