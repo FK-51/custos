@@ -9,8 +9,8 @@ public sealed record TrialAction(string User, string Event, JsonArray Args, stri
 /// <summary>レポートの証拠1件（ログ、スクリーンショット、通信記録）。path は結果のディレクトリからの相対パス。</summary>
 public sealed record TrialEvidence(string Kind, string Path, string Description);
 
-/// <summary>レポートのコスト（AIの利用料、時間）。</summary>
-public sealed record TrialCost(double Usd, double Seconds, long? InputTokens, long? OutputTokens);
+/// <summary>レポートのコスト（AIの利用料、時間）。Usd は、エージェントが利用料を報告しないとき（Codex、Gemini CLI）は null。</summary>
+public sealed record TrialCost(double? Usd, double Seconds, long? InputTokens, long? OutputTokens);
 
 /// <summary>
 /// 探索のレポートの標準形式（設計書 第12.4節）。自由文は notes だけ。

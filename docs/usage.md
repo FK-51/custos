@@ -40,6 +40,7 @@ cd ~/work
 # 段階3：探索と修正のループ（API キーがなければ --agent scripted）
 ./bin/custos ledger build
 ./bin/custos loop --iterations 1 --agent scripted
+./bin/custos loop --iterations 1 --explorer-agent claude-code --fixer-agent codex   # 探索役と修正役に別のエージェント（--agent config なら agents.yaml の割り当て）
 ./bin/custos fix --bug BUG-0042 --agent claude-code   # 登録簿の不具合を修正役に直させる（ループで直せなかったもの）
 ./bin/custos hidden run
 
@@ -56,15 +57,41 @@ cd ~/work
 # 段階6：広げる
 ./bin/custos selftest                   # 参照アプリ（既知のバグ入り）でフレームワーク自体の回帰テスト
 ./bin/custos template init <dir>        # 2つ目のアプリのひな形
+./bin/custos instructions init          # 対象アプリの CLAUDE.md（と、あれば AGENTS.md・GEMINI.md）に、custos の AI 向けの指示書を参照する節を書く
 ./bin/custos reference check            # 参照モデルとの食い違い（参照モデルは参照モデル役が書く）
 ```
 
-## AIエージェント（Claude Code）
+## AIエージェント（役を動かすもの）
+
+- 使えるエージェント：`claude-code`（Claude Code）、`codex`（Codex CLI）、`gemini-cli`（Gemini CLI）。コマンドの `--agent` に書けるのは、これらと `scripted`（AI を使わない代役。省いたときの既定）、`config`（`agents.yaml` の役ごとの割り当て）。知らない名前はエラーになる。`agents.yaml` の `agent` も、知らない名前は書式の誤りになる。
+- `loop` は、探索役と修正役のエージェントを `--explorer-agent`、`--fixer-agent` で別々に選べる（なければ `--agent`）。モデルは、`agents.yaml` でその役に同じエージェントを割り当てていれば、そのモデルを使う。
+- サンドボックスのイメージには、`agents.yaml` で役に割り当てたエージェントだけが入る（`agents.yaml` がなければ Claude Code）。割り当てていないエージェントを `--agent` で選ぶと、イメージに入っていないというエラーになる。割り当ててから `custos up` で作り直す。
+- モデルの API の宛先を、`environment.yaml` の `egress_allow` に書く：`api.anthropic.com:443`（Claude Code）、`api.openai.com:443`（Codex）、`generativelanguage.googleapis.com:443`（Gemini CLI）。足りなければ `custos config check` が警告する。
+- 役を起動する前に、作業用の複製にある指示のファイル（CLAUDE.md、AGENTS.md、GEMINI.md、`.claude/`、`.codex/`、`.gemini/`）を、起動の間だけ隠す。役が後から置いたものは消す（設計書 第12.6節）。
+
+### Claude Code
 
 - 起動は `claude -p --output-format json --json-schema … --max-budget-usd …` を、サンドボックスのコンテナの中で行う。指示は標準入力で渡し、使えるツールは `--tools` で絞る。
 - 認証：`ANTHROPIC_API_KEY` が CLI を動かす環境にあれば、それを渡して `--bare` で起動する（ファイルには書かない）。なければ、ホストの Claude のログイン（`~/.claude/.credentials.json`。`CUSTOS_CLAUDE_CREDENTIALS` で変えられる）のアクセストークンだけを渡し、`--setting-sources user` で起動する。ホストで一度 `claude` を起動してログインしておく。
 - rootless の Docker では、役をコンテナの root（`IS_SANDBOX=1`）で動かす（作業用の複製がコンテナの中で root の持ち物に見えるため。設計書 第12.6節）。
 - モデルの API への通信は、`custos up --egress` で起動する出口のプロキシ（許可した宛先だけ）を通る。
+
+### Codex CLI
+
+- 起動は `codex exec --json --ephemeral --ignore-user-config --ignore-rules -` を、サンドボックスのコンテナの中で行う。設定と記憶は毎回作り直す空の `CODEX_HOME` に置く。
+- 認証：API キーだけ。`CODEX_API_KEY`（なければ `OPENAI_API_KEY`）を、コンテナの中の codex に `CODEX_API_KEY` で渡す。ChatGPT のログインは使わない。
+- 役の指示と依頼を1つの文にして標準入力で渡す。答えの形（JSON スキーマ）は文で伝え、最後の返答から JSON を取り出す（`--output-schema` は、OpenAI の厳密なスキーマの決まりに役の答えの形が合わないので使わない）。
+- 道具は1つずつは絞れない。道具なしの役（検証役、仲裁役）は `--disable shell_tool` と `--sandbox read-only`、ほかの役は `--dangerously-bypass-approvals-and-sandbox`（コンテナがサンドボックス）。
+- 利用料（USD）は報告されないので、レポートのコスト欄はトークン数と時間だけ。API に届かないと、codex は待ち続ける（30分で打ち切る）。
+
+### Gemini CLI
+
+- 起動は `gemini --output-format json --prompt …` を、サンドボックスのコンテナの中で行う。設定は毎回作り直す空の `GEMINI_CLI_HOME` の `settings.json` に置き、使える道具（`tools.core`、`tools.exclude`）を絞り、`GEMINI.md` を読ませない（`context.fileName` を存在しない名前にする）。
+- 認証：API キーだけ（`GEMINI_API_KEY`）。
+- 役の指示と依頼を1つの文にして標準入力で渡す。答えの形は文で伝え、答え（`response`）から JSON を取り出す。利用料（USD）は報告されない。
+
+### 役ごと
+
 - 仲裁役（`agents.yaml` の `arbiter`）：検証役の「誤り」の指摘を、記録とルールで確かめる。感度の測定（`verifier measure`）では、指摘が校正用バグの誤りを指しているかを判定し、抜き取り（`sample`）では、指摘が記録で裏付けられるかを判定する（設計書 第21.2節、第21.5節）。ツールは渡さない。
 
 ## 結果

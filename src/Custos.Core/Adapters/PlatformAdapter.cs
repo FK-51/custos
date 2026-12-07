@@ -154,30 +154,32 @@ public interface IReproduction
 /// <summary>段階3の AI の役（第2.4節、第12.6節、第21.10節）。</summary>
 public interface IAgentRoles
 {
-    /// <summary>AI のエージェントを起動できない理由。起動できれば null。</summary>
-    string? AgentUnavailable();
+    /// <summary>AI のエージェント（agent は AgentNames.Ai のどれか）を起動できない理由。起動できれば null。</summary>
+    string? AgentUnavailable(string agent);
 
-    /// <summary>探索役を作る。role は役（explorer、attacker）、agent は scripted（代役）か claude-code。</summary>
-    IExplorer CreateExplorer(Run run, string role, string agent);
+    /// <summary>探索役を作る。explorer.Role は役（explorer、attacker）、explorer.Agent は scripted（代役）か AI のエージェント。</summary>
+    IExplorer CreateExplorer(Run run, RoleAgent explorer);
 
     /// <summary>レポートの機械チェックを作る。</summary>
     IReportChecker CreateReportChecker(LedgerDefinition definition, IReadOnlyList<LedgerEntry> ledger);
 
     /// <summary>
-    /// 探索・判定・修正のループを回す。commit は修正をコミットする処理（バグの ID、修正の説明 → コミット。止められたら null）、
+    /// 探索・判定・修正のループを回す。探索役と修正役には、別々のエージェントを割り当てられる。
+    /// commit は修正をコミットする処理（バグの ID、修正の説明 → コミット。止められたら null）、
     /// registerFindings は見つけたものを登録簿に入れる処理（所見、見つけた者 → 指紋、バグの ID、新規か）。どちらも呼び出し側が持つ。
     /// </summary>
     Task<IReadOnlyList<LoopIteration>> LoopAsync(
         Run run,
         int iterations,
         int targets,
-        string agent,
+        RoleAgent explorer,
+        RoleAgent fixer,
         Func<string, string, CancellationToken, Task<string?>> commit,
         Func<IEnumerable<Finding>, string, IReadOnlyList<(string Fingerprint, string BugId, bool Created)>> registerFindings,
         CancellationToken cancellationToken);
 
     /// <summary>修正役に直させる。直したら、作業用の複製に差分が残る（コミットは呼び出し側が行う）。</summary>
-    Task<(bool Changed, string Detail)> ProposeFixAsync(Run run, string agent, string? model, string bugId, string reproduction, CancellationToken cancellationToken);
+    Task<(bool Changed, string Detail)> ProposeFixAsync(Run run, RoleAgent fixer, string bugId, string reproduction, CancellationToken cancellationToken);
 
     /// <summary>作業用の複製を、対象アプリのリポジトリのいまの HEAD にそろえる（変更と追跡していないファイルを消す）。</summary>
     Task ResetFixWorkspaceAsync(CancellationToken cancellationToken);
@@ -196,7 +198,7 @@ public interface ICalibration
     Task<IReadOnlyList<SeedCheckResult>> CheckSeedsAsync(Run run, IReadOnlyList<SeedDefinition> seeds, int decks, CancellationToken cancellationToken);
 
     /// <summary>シード作成役で校正用バグを作り、確かめ、使えるものを seeds/ に置く（第19.8節）。</summary>
-    Task<SeedAuthoringResult> AuthorSeedsAsync(Run run, string agent, int count, int seed, IReadOnlyList<string> paths, CancellationToken cancellationToken);
+    Task<SeedAuthoringResult> AuthorSeedsAsync(Run run, RoleAgent author, int count, int seed, IReadOnlyList<string> paths, CancellationToken cancellationToken);
 
     /// <summary>校正（検出率の測定）。explore は、パッチなしと校正用バグごとに呼ぶ探索。</summary>
     Task<CalibrationResult> CalibrateAsync(Run run, IReadOnlyList<SeedDefinition> seeds, IReadOnlyDictionary<string, SeedCheckResult> checks, int realBugs, Func<CancellationToken, Task<IReadOnlyList<Finding>>> explore, CancellationToken cancellationToken);
@@ -205,12 +207,12 @@ public interface ICalibration
     Task<CanaryRunResult> CanaryAsync(Run run, int count, int seed, CancellationToken cancellationToken);
 
     /// <summary>検証役の感度を測る（第21.2節）。calibrationDir は校正の結果のディレクトリ。</summary>
-    Task<VerifierMeasurement> MeasureVerifierAsync(Run run, string calibrationDir, string agent, CancellationToken cancellationToken);
+    Task<VerifierMeasurement> MeasureVerifierAsync(Run run, string calibrationDir, RoleAgent verifier, CancellationToken cancellationToken);
 
     /// <summary>結論を伏せて、レポートの証拠（通信の記録の範囲）だけで判定し直す（抜き取りの検証役。第21章）。</summary>
-    Task<BlindVerdict> BlindJudgeAsync(Run run, string agent, TrialReport report, CancellationToken cancellationToken);
+    Task<BlindVerdict> BlindJudgeAsync(Run run, RoleAgent verifier, TrialReport report, CancellationToken cancellationToken);
 
-    /// <summary>検証役が「誤り」と言ったものを、仲裁役が記録とルールで確かめる（第21.5節の4）。target は確認対象の ID。</summary>
+    /// <summary>検証役が「誤り」と言ったものを、仲裁役（agents.yaml の arbiter）が記録とルールで確かめる（第21.5節の4）。target は確認対象の ID。</summary>
     Task<ArbiterRuling> ArbitrateAsync(Run run, string target, BlindVerdict claim, TrialReport report, CancellationToken cancellationToken);
 }
 

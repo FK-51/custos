@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Custos.Core.Adapters;
+using Custos.Core.Agents;
 using Custos.Core.Config;
 using Custos.Core.Util;
 using Custos.Web.SocketIO.Docker;
@@ -101,7 +102,7 @@ public sealed class Lab : IAsyncDisposable
 
         var builder = new ImageBuilder(_workspace, _docker, _log);
         var agents = await builder.BuildAgentsAsync(cancellationToken).ConfigureAwait(false);
-        var sandbox = await builder.BuildSandboxAsync(cancellationToken).ConfigureAwait(false);
+        var sandbox = await builder.BuildSandboxAsync(AgentSelection.ConfiguredAgents(_config.Agents), cancellationToken).ConfigureAwait(false);
         await builder.BuildAnalyzerAsync(cancellationToken).ConfigureAwait(false);
         // 校正用ビルド（段階4）は、パッチを当てた複製から作る（配備できないラベルを付ける。第19.4節）
         var appRepo = options.AppRepoOverride ?? _workspace.AppRepo;

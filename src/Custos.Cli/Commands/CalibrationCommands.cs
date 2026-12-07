@@ -44,7 +44,7 @@ public static class CalibrationCommands
     }
 
     /// <summary>
-    /// custos seeds author [--agent scripted|claude-code] [--count N] [--seed S] [--paths p1,p2]：シード作成役（第19.8節）。
+    /// custos seeds author [--agent &lt;エージェント&gt;] [--count N] [--seed S] [--paths p1,p2]：シード作成役（第19.8節）。
     /// 作った下書きを確かめ（アプリの HEAD に当たる、目印がない、書式どおり）、使えるものを次の ID で seeds/ に置く。
     /// 効いているか、自明すぎないか、層は、この後の custos seeds check で決める。
     /// </summary>
@@ -53,15 +53,16 @@ public static class CalibrationCommands
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
         var calibration = context.Calibration;
-        var agent = args.Get("agent") ?? "scripted";
+        var author = AgentArgs.Resolve(context, args, "seed_author");
+        var agent = author.Label;
         var count = (int)args.Number("count", 10);
 
         // --seed と --paths は代役（機械的な変異）の指定
-        var scripted = agent != "claude-code";
+        var scripted = author.IsScripted;
         var seed = scripted ? (int)args.Number("seed", 1) : 0;
         IReadOnlyList<string> paths = scripted ? (args.Get("paths") ?? string.Empty).Split(',', StringSplitOptions.TrimEntries) : [];
         var run = context.Results.Begin("seeds-author", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["agent"] = agent });
-        var authored = await calibration.AuthorSeedsAsync(run, agent, count, seed, paths, cancellationToken).ConfigureAwait(false);
+        var authored = await calibration.AuthorSeedsAsync(run, author, count, seed, paths, cancellationToken).ConfigureAwait(false);
         var ids = authored.Saved;
         var text = new StringBuilder();
         text.AppendLine(CultureInfo.InvariantCulture, $"シード作成役（{agent}）：下書き {authored.Rows.Count} 件、使える {ids.Count} 件を seeds/ に置いた（{string.Join(", ", ids)}）。次に custos seeds check --seeds {string.Join(",", ids)} で品質を確かめる");
@@ -83,7 +84,7 @@ public static class CalibrationCommands
     }
 
     /// <summary>
-    /// custos verifier measure [--calibration &lt;ID&gt;] [--agent scripted|claude-code]：検証役の感度の測定（第21.2節）。
+    /// custos verifier measure [--calibration &lt;ID&gt;] [--agent &lt;エージェント&gt;]：検証役の感度の測定（第21.2節）。
     /// 校正（省くと最新の calibrate）の各校正用バグの証拠を、結論を伏せて検証役に判定させる。結果は data/calibration/verifier.jsonl に累積し、
     /// 抜き取り検証（sample）と成熟度が使う。
     /// </summary>
@@ -96,10 +97,11 @@ public static class CalibrationCommands
                 ? Directory.GetDirectories(runs, id + "*").FirstOrDefault()
                 : Directory.GetDirectories(runs, "*-calibrate").Where(d => Directory.Exists(Path.Combine(d, "calibration"))).OrderDescending(StringComparer.Ordinal).FirstOrDefault())
             ?? throw new CustosException("校正の結果がありません（custos calibrate を先に実行してください）");
-        var agent = args.Get("agent") ?? "scripted";
+        var verifier = AgentArgs.Resolve(context, args, VerifierRole(context));
+        var agent = verifier.Agent;
         var calibrationRuns = context.Calibration;
-        var run = context.Results.Begin("verifier-measure", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["agent"] = agent, ["calibration"] = Path.GetFileName(calibration) });
-        var measurement = await calibrationRuns.MeasureVerifierAsync(run, calibration, agent, cancellationToken).ConfigureAwait(false);
+        var run = context.Results.Begin("verifier-measure", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["agent"] = verifier.Label, ["calibration"] = Path.GetFileName(calibration) });
+        var measurement = await calibrationRuns.MeasureVerifierAsync(run, calibration, verifier, cancellationToken).ConfigureAwait(false);
         run.WriteJson("verifier.json", measurement);
         var cumulative = VerifierSensitivity.Cumulative(context.Workspace, agent);
         var text = new StringBuilder();
@@ -140,7 +142,8 @@ public static class CalibrationCommands
         var checks = SeedStore.LoadChecks(SeedStore.ChecksPath(context.Workspace)).ToDictionary(c => c.Id, StringComparer.Ordinal);
         var calibration = context.Calibration;
         var judging = context.Judging;
-        var explorerAgent = args.Get("agent") is "scripted" or "claude-code" ? args.Get("agent") : null;
+        // --agent があれば、台帳の対象を割り当てる探索役も回す（なければ機械判定だけ）
+        var explorerAgent = args.Get("agent") != null ? AgentArgs.Resolve(context, args, "explorer") : null;
         var agents = explorerAgent != null ? context.Agents : null;
         var run = context.Results.Begin("calibrate", context.Config.Hash, context.Config.FileHashes);
         var games = (int)args.Number("games", 2);
@@ -194,7 +197,7 @@ public static class CalibrationCommands
                     var reports = new List<Finding>();
                     var definition = LedgerDefinition.Load(context.Workspace, context.Config);
                     var ledger = LedgerStore.Build(definition, null);
-                    var explorer = agents.CreateExplorer(run, "explorer", explorerAgent);
+                    var explorer = agents.CreateExplorer(run, explorerAgent);
 
                     // 探索は基準と校正用バグごとに呼ぶので、試行の ID に回の番号を付ける（同じ実行の中で証拠のファイルがぶつからないように）
                     round++;
@@ -295,7 +298,8 @@ public static class CalibrationCommands
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
         var calibration = context.Calibration;
-        var run = context.Results.Begin("sample", context.Config.Hash, context.Config.FileHashes);
+        var verifier = AgentArgs.Resolve(context, args, VerifierRole(context));
+        var run = context.Results.Begin("sample", context.Config.Hash, context.Config.FileHashes, new Dictionary<string, string>(StringComparer.Ordinal) { ["verifier"] = verifier.Label });
         var ledger = LedgerStore.Load(context.Workspace);
         var verified = ledger.Where(e => e.Status == "verified").ToList();
         var n = Math.Min((int)args.Number("n", 10), verified.Count);
@@ -305,9 +309,8 @@ public static class CalibrationCommands
         var confidence = sampling?.Confidence ?? 0.95;
 
         // 検証役の感度：--sensitivity がなければ、測った値（custos verifier measure の累積。95% 信頼区間の下限）を使う（第21.2〜21.3節）
-        var verifierAgent = args.Get("agent") ?? "scripted";
         double? sensitivity = args.Get("sensitivity") is { } s ? double.Parse(s, CultureInfo.InvariantCulture) : null;
-        var measured = sensitivity == null ? VerifierSensitivity.Cumulative(context.Workspace, verifierAgent) : null;
+        var measured = sensitivity == null ? VerifierSensitivity.Cumulative(context.Workspace, verifier.Agent) : null;
         sensitivity ??= measured?.Used;
         var rows = new List<JsonObject>();
         foreach (var entry in sample)
@@ -318,7 +321,7 @@ public static class CalibrationCommands
             var report = reportPath == null ? null : System.Text.Json.JsonSerializer.Deserialize<TrialReport>(await File.ReadAllTextAsync(reportPath, cancellationToken).ConfigureAwait(false), Json.Options);
             var verdict = report == null
                 ? new BlindVerdict("unknown", "レポートが見つからない")
-                : await calibration.BlindJudgeAsync(run, verifierAgent, report, cancellationToken).ConfigureAwait(false);
+                : await calibration.BlindJudgeAsync(run, verifier, report, cancellationToken).ConfigureAwait(false);
             var row = new JsonObject { ["target"] = entry.Id, ["report"] = trial, ["verifier_verdict"] = verdict.Verdict, ["detail"] = verdict.Detail };
             if (verdict.Seqs is { Count: > 0 } seqs)
             {
@@ -329,7 +332,7 @@ public static class CalibrationCommands
             // （custos sample resolve）。代役（機械判定）の所見は、人間が確かめる。判断が付くまでは誤りに数える
             if (verdict.Verdict == "bug" && report != null)
             {
-                var ruling = VerifierSensitivity.IsScripted(verifierAgent)
+                var ruling = verifier.IsScripted
                     ? new ArbiterRuling("undecided", "代役（機械判定）の所見。人間が確かめる（custos sample resolve）", "-")
                     : await calibration.ArbitrateAsync(run, entry.Id, verdict, report, cancellationToken).ConfigureAwait(false);
                 row["resolution"] = ruling.ToJson();
@@ -353,7 +356,8 @@ public static class CalibrationCommands
             ["pending"] = tally.Pending,
             ["errors"] = tally.Errors,
             ["confidence"] = confidence,
-            ["verifier"] = verifierAgent,
+            ["verifier"] = verifier.Agent,
+            ["verifier_model"] = verifier.Model,
             ["verifier_sensitivity"] = sensitivity,
             ["error_rate_upper"] = upper,
             ["sensitivity_source"] = args.Get("sensitivity") != null ? "--sensitivity" : measured != null ? "custos verifier measure の累積（95% 信頼区間の下限）" : null,
@@ -634,10 +638,15 @@ public static class CalibrationCommands
         {
             var total = calibration?.Layers.Where(l => l.Layer != "R1V1").Sum(l => l.Seeded) ?? 0;
             var hit = calibration?.Layers.Where(l => l.Layer != "R1V1").Sum(l => l.Detected) ?? 0;
-            var verifier = VerifierSensitivity.Cumulative(context.Workspace, "claude-code") ?? VerifierSensitivity.Cumulative(context.Workspace, "scripted");
+            // 検証役の感度：agents.yaml で検証役に割り当てたエージェントの測定。なければ代役の測定
+            var verifier = VerifierSensitivity.Cumulative(context.Workspace, AgentSelection.Configured(context.Config.Agents, VerifierRole(context)).Agent)
+                ?? VerifierSensitivity.Cumulative(context.Workspace, AgentNames.Scripted);
             evidence = new CalibrationEvidence(canaryRate, 0.9, calibration?.At, calibration?.Basis ?? "none", verifier?.Used, null, LedgerStore.Coverage(LedgerStore.Load(context.Workspace)), null, total == 0 ? null : (double)hit / total);
         }
 
         return (report, MaturityCalculator.Compute(context.Config, report, evidence));
     }
+
+    /// <summary>検証役の役の名前（sampling.yaml の verifier.role。なければ verifier）。agents.yaml の割り当てを引くのに使う。</summary>
+    private static string VerifierRole(CliContext context) => context.Config.Sampling?.VerifierRole ?? "verifier";
 }

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Custos.Core.Agents;
 using Custos.Core.Results;
 using Custos.Core.Util;
 using Custos.Web.SocketIO.Agents;
@@ -315,20 +316,22 @@ public static class MutationSeedAuthor
 }
 
 /// <summary>
-/// AI のシード作成役（Claude Code）。サンドボックスの /workspace（アプリの複製。探索役・修正役と同じ）で動かし、
+/// AI のシード作成役（agents.yaml の seed_author か --agent で選んだエージェント）。サンドボックスの /workspace（アプリの複製。探索役・修正役と同じ）で動かし、
 /// /workspace/.custos-seeds/&lt;名前&gt;/ に patch.diff、confirm.yaml、meta.json（kind、description、crash）を書かせて回収する。
 /// 検証用リポジトリ、判定器、探索の結果は見せない（サンドボックスには付けない。第12.6節）。回収した後、作業用の複製は元に戻す。
 /// </summary>
-public sealed class ClaudeSeedAuthor
+public sealed class AgentSeedAuthor
 {
     private readonly Lab.Lab _lab;
     private readonly Run _run;
+    private readonly RoleAgent _agent;
 
     /// <summary>作る。</summary>
-    public ClaudeSeedAuthor(Lab.Lab lab, Run run)
+    public AgentSeedAuthor(Lab.Lab lab, Run run, RoleAgent agent)
     {
         _lab = lab;
         _run = run;
+        _agent = agent;
     }
 
     /// <summary>役割の指示。</summary>
@@ -345,12 +348,12 @@ public sealed class ClaudeSeedAuthor
         """);
 
     /// <summary>実行して、下書きを回収する。</summary>
-    public async Task<IReadOnlyList<SeedDraft>> RunAsync(int count, string? model, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<SeedDraft>> RunAsync(int count, CancellationToken cancellationToken)
     {
-        var launcher = new ClaudeCodeLauncher(_lab);
+        var launcher = AgentLaunchers.Create(_lab, _agent.Agent);
         if (launcher.Unavailable() is { } reason)
         {
-            throw new CustosException("シード作成役（Claude Code）を起動できません：" + reason);
+            throw new CustosException($"シード作成役（{_agent.Agent}）を起動できません：" + reason);
         }
 
         var workspace = _lab.Workspace.SandboxWorkspaceDir;
@@ -363,7 +366,7 @@ public sealed class ClaudeSeedAuthor
         Directory.CreateDirectory(outDir);
         await File.WriteAllTextAsync(Path.Combine(outDir, "_template.yaml"), SeedAuthoring.Confirm(_lab.Workspace, 1), cancellationToken).ConfigureAwait(false);
         var transcript = Path.Combine(_run.Dir, "seed-author", "transcript.txt");
-        var result = await launcher.RunAsync("seed_author", model, Prompt(count), ["Bash", "Read", "Edit", "Write", "Glob", "Grep"], null, Prompt(count), transcript, cancellationToken).ConfigureAwait(false);
+        var result = await launcher.RunAsync(new AgentRunRequest("seed_author", _agent.Model, Prompt(count), AgentTools.Change, null, Prompt(count), transcript), cancellationToken).ConfigureAwait(false);
         try
         {
             if (!result.Ok)

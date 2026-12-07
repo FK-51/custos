@@ -141,39 +141,37 @@ public sealed class ScriptedExplorer : IExplorer
     }
 }
 
-/// <summary>Claude Code の探索役（API キーがあるときだけ動く）。</summary>
-public sealed class ClaudeCodeExplorer : IExplorer
+/// <summary>AI のエージェントの探索役・攻撃役（agents.yaml か --agent で選んだエージェント。認証の手段があるときだけ動く）。</summary>
+public sealed class AgentExplorer : IExplorer
 {
     private readonly Lab.Lab _lab;
     private readonly Run _run;
-    private readonly string? _model;
-    private readonly string _role;
+    private readonly RoleAgent _agent;
 
-    /// <summary>作る。</summary>
-    public ClaudeCodeExplorer(Lab.Lab lab, Run run, string role, string? model)
+    /// <summary>作る。agent.Role は explorer か attacker。</summary>
+    public AgentExplorer(Lab.Lab lab, Run run, RoleAgent agent)
     {
         _lab = lab;
         _run = run;
-        _role = role;
-        _model = model;
+        _agent = agent;
     }
 
     /// <inheritdoc />
-    public string Name => $"claude-code:{_model ?? "default"}";
+    public string Name => _agent.Label;
 
     /// <inheritdoc />
     public async Task<TrialReport> ExploreAsync(LedgerEntry? entry, string trialId, int seed, CancellationToken cancellationToken)
     {
         await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var from = _lab.Records.Activity().LastSeq;
-        var launcher = new ClaudeCodeLauncher(_lab);
+        var launcher = AgentLaunchers.Create(_lab, _agent.Agent);
         var url = _lab.PublicUrl.ToString().TrimEnd('/');
-        var system = _role == "attacker" ? RolePrompts.Attacker(url) : RolePrompts.Explorer(url);
+        var system = _agent.Role == "attacker" ? RolePrompts.Attacker(url) : RolePrompts.Explorer(url);
         var assignment = entry == null
             ? "対象を指定しない自由な探索です。気になるところを確かめてください。"
             : $"確認対象：{entry.Kind} の「{entry.Target}」を、状況「{entry.Situation}」で使い、観点「{entry.Viewpoint}」を確かめてください。";
         var transcript = Path.Combine(_run.Dir, "trials", trialId, "transcript.txt");
-        var run = await launcher.RunAsync(_role, _model, system, ["Bash", "Read", "Glob", "Grep", "Write"], RolePrompts.ReportSchema, assignment + "\nレポートは指定の JSON の形で返してください。", transcript, cancellationToken).ConfigureAwait(false);
+        var run = await launcher.RunAsync(new AgentRunRequest(_agent.Role, _agent.Model, system, AgentTools.Explore, RolePrompts.ReportSchema, assignment + "\nレポートは指定の JSON の形で返してください。", transcript), cancellationToken).ConfigureAwait(false);
         await _lab.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
         var to = _lab.Records.Activity().LastSeq;
         var output = run.Structured as JsonObject ?? [];
@@ -198,30 +196,28 @@ public sealed class ClaudeCodeExplorer : IExplorer
         var summary = output["summary"]?.ToString();
         var notes = output["notes"]?.ToString() ?? string.Empty;
         notes = string.IsNullOrWhiteSpace(summary) ? notes : $"要約：{summary.Trim()}\n{notes}";
-        return new TrialReport(trialId, entry?.Id ?? $"free:{trialId}", _role, "claude-code", _model, "agent", actions, run.Ok ? output["result"]?.ToString() ?? "no_bug" : "no_bug", evidence, $"records:{session}:{from.ToString(CultureInfo.InvariantCulture)}-{to.ToString(CultureInfo.InvariantCulture)}", run.Cost, run.Ok ? notes : "エージェントが動かなかった（未確認）：" + run.Error, users, session, from, to);
+        return new TrialReport(trialId, entry?.Id ?? $"free:{trialId}", _agent.Role, _agent.Agent, _agent.Model, "agent", actions, run.Ok ? output["result"]?.ToString() ?? "no_bug" : "no_bug", evidence, $"records:{session}:{from.ToString(CultureInfo.InvariantCulture)}-{to.ToString(CultureInfo.InvariantCulture)}", run.Cost, run.Ok ? notes : "エージェントが動かなかった（未確認）：" + run.Error, users, session, from, to);
     }
 }
 
 /// <summary>
 /// 修正役。修正の差分は、作業用の複製（サンドボックスの /workspace）に作らせ、フレームワークが種類と署名を付けて対象アプリのリポジトリにコミットする（第20.4節のコミットの入口）。
 /// - scripted：data/fixes/&lt;バグのID&gt;.patch があれば当てる（人間か外のAIが用意した修正）。なければ「修正の提案なし」
-/// - claude-code：再現手順と証拠を渡して、サンドボックスで直させる
+/// - AI のエージェント（claude-code、codex、gemini-cli）：再現手順と証拠を渡して、サンドボックスで直させる
 /// </summary>
 public sealed class Fixer
 {
     private readonly Lab.Lab _lab;
     private readonly Run _run;
-    private readonly string _agent;
-    private readonly string? _model;
+    private readonly RoleAgent _agent;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public Fixer(Lab.Lab lab, Run run, string agent, string? model, Action<string> log)
+    public Fixer(Lab.Lab lab, Run run, RoleAgent agent, Action<string> log)
     {
         _lab = lab;
         _run = run;
         _agent = agent;
-        _model = model;
         _log = log;
     }
 
@@ -230,11 +226,11 @@ public sealed class Fixer
     {
         var workspace = _lab.Workspace.SandboxWorkspaceDir;
         string? explanation = null;
-        if (_agent == "claude-code")
+        if (!_agent.IsScripted)
         {
-            var launcher = new ClaudeCodeLauncher(_lab);
+            var launcher = AgentLaunchers.Create(_lab, _agent.Agent);
             var transcript = Path.Combine(_run.Dir, "fixes", bugId, "transcript.txt");
-            var run = await launcher.RunAsync("fixer", _model, RolePrompts.Fixer, ["Bash", "Read", "Edit", "Write", "Glob", "Grep"], null, $"不具合 {bugId} を直してください。\n再現手順と証拠：\n{reproduction}", transcript, cancellationToken).ConfigureAwait(false);
+            var run = await launcher.RunAsync(new AgentRunRequest("fixer", _agent.Model, RolePrompts.Fixer, AgentTools.Change, null, $"不具合 {bugId} を直してください。\n再現手順と証拠：\n{reproduction}", transcript), cancellationToken).ConfigureAwait(false);
             if (!run.Ok)
             {
                 return (false, "修正役が動かなかった：" + run.Error);
@@ -304,21 +300,20 @@ public sealed class LoopRunner
     public async Task<IReadOnlyList<LoopIteration>> RunAsync(
         int iterations,
         int targetsPerIteration,
-        string agent,
+        RoleAgent explorerAgent,
+        RoleAgent fixerAgent,
         Func<string, string, CancellationToken, Task<string?>> commit,
         Func<IEnumerable<Finding>, string, IReadOnlyList<(string Fingerprint, string BugId, bool Created)>> register,
         CancellationToken cancellationToken)
     {
         var definition = LedgerDefinition.Load(_lab.Workspace, _lab.Config);
         var results = new List<LoopIteration>();
-        var explorerAssignment = _lab.Config.Agents?.Roles.GetValueOrDefault("explorer");
-        var fixerAssignment = _lab.Config.Agents?.Roles.GetValueOrDefault("fixer");
-        IExplorer explorer = agent == "claude-code" ? new ClaudeCodeExplorer(_lab, _run, "explorer", explorerAssignment?.Model) : new ScriptedExplorer(_lab, _run, _log);
-        var fixer = new Fixer(_lab, _run, agent, fixerAssignment?.Model, _log);
+        IExplorer explorer = explorerAgent.IsScripted ? new ScriptedExplorer(_lab, _run, _log) : new AgentExplorer(_lab, _run, explorerAgent);
+        var fixer = new Fixer(_lab, _run, fixerAgent, _log);
         var sandbox = await SandboxWriteCheck.RunAsync(_lab, cancellationToken).ConfigureAwait(false);
         _run.WriteJson("sandbox-write-check.json", sandbox);
         _log($"修正役のサンドボックスから判定器と設定に書き込めないこと：{(sandbox["ok"]?.GetValue<bool>() == true ? "確認した" : "書き込める（問題）")}");
-        if (agent == "claude-code" && sandbox["workspace_writable"]?.GetValue<bool>() != true)
+        if (!fixerAgent.IsScripted && sandbox["workspace_writable"]?.GetValue<bool>() != true)
         {
             _log("注意：サンドボックスの役から作業用の複製（/workspace）に書き込めない。修正役は直せない");
         }
