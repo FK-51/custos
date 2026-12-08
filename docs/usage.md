@@ -63,6 +63,8 @@ cd ~/work
 
 ## AIエージェント（役を動かすもの）
 
+まとめた使い方は [README.md](../README.md) の「AI エージェント」にある（エージェントの選び方、準備、止まるとき、開発エージェント向けの指示書）。
+
 - 使えるエージェント：`claude-code`（Claude Code）、`codex`（Codex CLI）、`gemini-cli`（Gemini CLI）。コマンドの `--agent` に書けるのは、これらと `scripted`（AI を使わない代役。省いたときの既定）、`config`（`agents.yaml` の役ごとの割り当て）。知らない名前はエラーになる。`agents.yaml` の `agent` も、知らない名前は書式の誤りになる。
 - `loop` は、探索役と修正役のエージェントを `--explorer-agent`、`--fixer-agent` で別々に選べる（なければ `--agent`）。モデルは、`agents.yaml` でその役に同じエージェントを割り当てていれば、そのモデルを使う。
 - サンドボックスのイメージには、`agents.yaml` で役に割り当てたエージェントだけが入る（`agents.yaml` がなければ Claude Code）。割り当てていないエージェントを `--agent` で選ぶと、イメージに入っていないというエラーになる。割り当ててから `custos up` で作り直す。
