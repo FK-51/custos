@@ -10,11 +10,11 @@ using Custos.Web.SocketIO.State;
 
 namespace Custos.Web.SocketIO.Conformance;
 
-/// <summary>B-1：状態を変えた後にリセットすると、元のスナップショットと同じ状態に戻ること（指示書 タスク4）。</summary>
+/// <summary>B-1：状態を変えた後にリセットすると、元のスナップショットと同じ状態に戻ること（段階0の指示書 タスク4）。</summary>
 public sealed class B1Reset : WebItem
 {
     /// <inheritdoc />
-    public override ConformanceItemInfo Info { get; } = new("B-1", ConformanceCategory.B, ItemKind.Required, "共通", "リセットで元のスナップショットと同じ状態に戻る", "第17.3節 B、指示書 タスク4");
+    public override ConformanceItemInfo Info { get; } = new("B-1", ConformanceCategory.B, ItemKind.Required, "共通", "リセットで元のスナップショットと同じ状態に戻る", "第17.3節 B、段階0の指示書 タスク4");
 
     /// <inheritdoc />
     public override async Task<ItemResult> RunAsync(ConformanceContext context, CancellationToken cancellationToken)
@@ -87,12 +87,12 @@ public sealed class B1Reset : WebItem
 
 /// <summary>
 /// B-2：外からの完了待ち。着手を1つ送って完了待ちをすると、手のログと送信された状態の両方に反映されている（続けて20回）。
-/// アプリが書き込んでいる最中の読み取りを100回行い、エラーも不整合も出ない（指示書 タスク7）。
+/// アプリが書き込んでいる最中の読み取りを100回行い、エラーも不整合も出ない（段階0の指示書 タスク7）。
 /// </summary>
 public sealed class B2Settle : WebItem
 {
     /// <inheritdoc />
-    public override ConformanceItemInfo Info { get; } = new("B-2", ConformanceCategory.B, ItemKind.Required, "Web", "完了待ち：着手が手のログと送信された状態に反映される（20回）、書き込み中の読み取り（100回）", "第17.3節 B、指示書 タスク7");
+    public override ConformanceItemInfo Info { get; } = new("B-2", ConformanceCategory.B, ItemKind.Required, "Web", "完了待ち：着手が手のログと送信された状態に反映される（20回）、書き込み中の読み取り（100回）", "第17.3節 B、段階0の指示書 タスク7");
 
     /// <inheritdoc />
     public override async Task<ItemResult> RunAsync(ConformanceContext context, CancellationToken cancellationToken)

@@ -20,7 +20,7 @@ public sealed record ComposeOptions(
     string? EgressImage);
 
 /// <summary>
-/// environment.yaml（ノード構成）から compose のファイルを作る（設計書 第13.2節、第16.2節、指示書 付録B）。
+/// environment.yaml（ノード構成）から compose のファイルを作る（設計書 第13.2節、第16.2節、段階0の指示書 付録B）。
 /// - 利用者側（usernet）とアプリ側（appnet）のネットワークは internal（外部への出口なし）。
 /// - 利用者側の通信は記録用のプロキシ（edge）を通る。アプリには直接届かない。
 /// - 管理側の操作（ops）はアプリ側のネットワークにだけつなぎ、利用者側からは届かない。
@@ -28,7 +28,7 @@ public sealed record ComposeOptions(
 /// </summary>
 public static class ComposeWriter
 {
-    /// <summary>わざと壊す確認の名前（指示書 第5.2節）。</summary>
+    /// <summary>わざと壊す確認の名前（段階0の指示書 第5.2節）。</summary>
     public static class Breaks
     {
         /// <summary>ネットワークに外部への出口を付ける（E-2 が不合格になるべき）。</summary>

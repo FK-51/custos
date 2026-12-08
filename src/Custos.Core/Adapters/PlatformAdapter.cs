@@ -91,7 +91,7 @@ public interface IVerificationEnvironment
 /// <summary>適合テスト（第14.3節、第17章）。検証環境が検証環境として機能しているかを、結果を信用する前に確かめる。</summary>
 public interface IConformanceSuite
 {
-    /// <summary>わざと壊す確認（指示書 第5.2節）の壊し方の名前。</summary>
+    /// <summary>わざと壊す確認（段階0の指示書 第5.2節）の壊し方の名前。</summary>
     IReadOnlyList<string> Breakages { get; }
 
     /// <summary>壊し方ごとに、不合格になるべき項目。</summary>

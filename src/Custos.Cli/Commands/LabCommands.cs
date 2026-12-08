@@ -5,7 +5,7 @@ using Custos.Core.Util;
 
 namespace Custos.Cli.Commands;
 
-/// <summary>段階0の土台のコマンド（指示書 付録A）。</summary>
+/// <summary>段階0の土台のコマンド（段階0の指示書 付録A）。</summary>
 public static class LabCommands
 {
     /// <summary>custos config check。</summary>

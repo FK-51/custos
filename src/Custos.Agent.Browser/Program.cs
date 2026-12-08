@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using Custos.Agent.Common;
 using Microsoft.Playwright;
 
-// custos-browser：ブラウザの操作（指示書 タスク8、設計書 第14.6節）。
+// custos-browser：ブラウザの操作（段階0の指示書 タスク8、設計書 第14.6節）。
 // 利用者側のネットワークにだけつなぎ、管理側から docker exec -i で操作する。
 // - ユーザーエージェントは通常のブラウザと同じにする（自動操作と分かる値にしない。制約5）。
 // - 画面を開く、操作する、スクリーンショットを撮る、コンソールのエラーを集める。

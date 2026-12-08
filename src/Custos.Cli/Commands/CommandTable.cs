@@ -6,7 +6,7 @@ public delegate Task<int> CommandHandler(CliContext context, CliArgs args, Cance
 /// <summary>コマンド1つ。</summary>
 public sealed record CommandSpec(string Name, string Usage, string Description, CommandHandler Handler);
 
-/// <summary>コマンドの一覧（指示書 付録A と、段階1以降のコマンド）。</summary>
+/// <summary>コマンドの一覧（段階0の指示書 付録A と、段階1以降のコマンド）。</summary>
 public static class CommandTable
 {
     /// <summary>一覧を作る。</summary>

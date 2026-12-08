@@ -2,7 +2,7 @@
   "name": "custos-oracle-node",
   "version": "0.1.0",
   "private": true,
-  "description": "Socket.IO の読み解きの正解を、公式の JavaScript の実装で作る（テスト専用。指示書 タスク5）。版は対象アプリ（my-app）の package-lock.json と同じにする。",
+  "description": "Socket.IO の読み解きの正解を、公式の JavaScript の実装で作る（テスト専用。段階0の指示書 タスク5）。版は対象アプリの package-lock.json と同じにする。",
   "license": "UNLICENSED",
   "engines": {
     "node": "20.x"

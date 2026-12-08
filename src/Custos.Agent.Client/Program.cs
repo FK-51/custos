@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 using Custos.Agent.Client;
 using Custos.Agent.Common;
 
-// custos-client：Socket.IO のスクリプトクライアント（指示書 タスク6）。
+// custos-client：Socket.IO のスクリプトクライアント（段階0の指示書 タスク6）。
 // 利用者側のネットワークにだけつなぎ、管理側から docker exec -i で操作する。複数の利用者を同時に動かせる。
 var sessions = new ConcurrentDictionary<string, UserSession>(StringComparer.Ordinal);
 var raws = new ConcurrentDictionary<string, RawClient>(StringComparer.Ordinal);

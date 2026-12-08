@@ -5,8 +5,8 @@ using Custos.Core.Util;
 namespace Custos.Web.SocketIO.Docker;
 
 /// <summary>
-/// docker のコマンドを呼ぶ（指示書 第3.2節「操作は docker compose のコマンドを呼ぶ形でよい」）。
-/// 利用者の ~/.docker は使わず、データの置き場所の docker-config と、colima の専用プロファイルのソケットを使う。
+/// docker のコマンドを呼ぶ（段階0の指示書 第3.2節「操作は docker compose のコマンドを呼ぶ形でよい」）。
+/// 利用者の ~/.docker は使わず、データの置き場所の docker-config と、DOCKER_HOST（なければ colima の専用プロファイルのソケット、それもなければ Docker の既定）を使う。
 /// </summary>
 public sealed class DockerCli
 {

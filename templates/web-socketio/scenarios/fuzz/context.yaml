@@ -1,4 +1,4 @@
-# TODO: アプリに合わせて書き換える（ひな形。元は my-app の検証用リポジトリ）
+# TODO: アプリに合わせて書き換える（ひな形。最初の対象アプリの検証用リポジトリから取り出した）
 # ファジングの準備：alice と bob が対局中、eve は部外者。{fuzz_member} は対局者、{fuzz_outsider} は部外者
 version: 1
 name: fuzz-context

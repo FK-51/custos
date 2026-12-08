@@ -1,5 +1,5 @@
 <Project>
-  <!-- 依存の版はここで固定する（指示書 制約10）。変更は人間の承認を受ける。 -->
+  <!-- 依存の版はここで固定する（段階0の指示書 制約10）。変更は人間の承認を受ける。 -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>

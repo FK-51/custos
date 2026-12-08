@@ -1,4 +1,4 @@
-# TODO: アプリに合わせて書き換える（ひな形。元は my-app の検証用リポジトリ）
+# TODO: アプリに合わせて書き換える（ひな形。最初の対象アプリの検証用リポジトリから取り出した）
 # 局面 playing：alice と bob が対局中。選択を求められている方が current_player。eve は部外者、anon は未登録
 version: 1
 name: phase-playing

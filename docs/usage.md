@@ -1,19 +1,32 @@
-# Custos の使い方（最初の対象アプリ my-app の例）
+# Custos の使い方
+
+対象アプリ `my-app`（Node.js と Socket.IO のターン制のカードゲーム）を検証する例で、段階ごとのコマンドの流れを書く。場所と名前は例なので、自分の環境に合わせて読み替える。
 
 ## 前提
 
-- .NET 10 SDK（`~/.dotnet`）、Docker（colima のプロファイル `custos`）、git、node（アダプタのテストだけ）
-- 3つのリポジトリとデータの置き場所は、互いの外に置く（指示書 第3.1節、制約6）
+- .NET 10 SDK、Docker（Docker Compose を含む）、git。node はアダプタのテストだけで使う。
+- 3つのリポジトリとデータの置き場所は、互いの外に置く（[段階0の指示書](stage0-instructions.md) 第3.1節、制約6）。
 
 | 場所 | 例 |
 |---|---|
-| フレームワーク | `~/work/custos` |
+| 対象アプリ（元のリポジトリ。読むだけ） | `~/work/my-app` |
+| 対象アプリ（作業用の複製。AI が直す） | `~/work/my-app-work` |
+| フレームワーク（このリポジトリ） | `~/work/custos` |
 | 検証用リポジトリ | `~/work/my-app-custos` |
-| 対象アプリ（作業用の複製） | `~/work/my-app-work` |
 | データ（結果、記録、スナップショット、登録簿、秘密の値） | `~/work/var` |
 
-`~/work/bin/custos` が環境変数（CUSTOS_VERIFY_REPO、CUSTOS_DATA_DIR、CUSTOS_APP_REPO、CUSTOS_FRAMEWORK_REPO、CUSTOS_READONLY_REPOS、DOCKER_HOST）を設定して CLI を呼ぶ。
-CLI は `dotnet build src/Custos.Cli --artifacts-path <フレームワーク>/artifacts` で作る。
+CLI は `dotnet build src/Custos.Cli --artifacts-path <フレームワーク>/artifacts` で作る。場所は環境変数で渡すので、次のようなラッパー（例：`~/work/bin/custos`）を置いておくと楽になる。
+
+```sh
+#!/bin/sh
+export CUSTOS_VERIFY_REPO="${CUSTOS_VERIFY_REPO:-$HOME/work/my-app-custos}"   # 検証用リポジトリ
+export CUSTOS_DATA_DIR="${CUSTOS_DATA_DIR:-$HOME/work/var}"                 # データの置き場所
+export CUSTOS_APP_REPO="${CUSTOS_APP_REPO:-$HOME/work/my-app}"              # 対象アプリ
+export CUSTOS_READONLY_REPOS="${CUSTOS_READONLY_REPOS:-$HOME/work/my-app}"  # 書き込まないリポジトリ（: 区切り）。custos commit はここに書かない
+export CUSTOS_FRAMEWORK_REPO="${CUSTOS_FRAMEWORK_REPO:-$HOME/work/custos}"  # フレームワーク
+# DOCKER_HOST：省くと、colima のプロファイル custos のソケット（~/.colima/custos/docker.sock）があればそれ、なければ Docker の既定
+exec dotnet "$CUSTOS_FRAMEWORK_REPO/artifacts/bin/Custos.Cli/debug/custos.dll" "$@"
+```
 
 ## 段階ごとの流れ
 

@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using Custos.Agent.Common;
 using Microsoft.Data.Sqlite;
 
-// custos-ops：管理側の操作（設計書 第12.6節、指示書 タスク4・7）。
+// custos-ops：管理側の操作（設計書 第12.6節、段階0の指示書 タスク4・7）。
 // アプリ側のネットワークにだけつなぎ、アプリのDBのボリュームとスナップショットの置き場所をマウントする。
 // - DB は読み取り専用で開く（Mode=ReadOnly）。複数の読み取りは1つの読み取りトランザクションで行い、書き込み中でも壊れた内容を読まない。
 // - スナップショットは SQLite のオンラインバックアップで取る（整合の取れた複製）。

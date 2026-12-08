@@ -8,7 +8,7 @@ namespace Custos.Registry.Bugs;
 public sealed record RegistryExport(string JsonLinesPath, string MarkdownPath, int Count);
 
 /// <summary>
-/// 登録簿をテキストに書き出し、検証用リポジトリに記録する（設計書 第20.9節、指示書 タスク11 `custos bug export`）。
+/// 登録簿をテキストに書き出し、検証用リポジトリに記録する（設計書 第20.9節、段階0の指示書 タスク11 `custos bug export`）。
 /// 実体は SQLite のまま、書き出しは差分が読めるように ID の順に並べる。
 /// </summary>
 public static class RegistryExporter

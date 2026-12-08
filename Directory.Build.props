@@ -1,6 +1,6 @@
 <Project>
   <!--
-    ソリューション全体に共通のビルド設定（設計書 第12.7節、指示書 制約11・12）。
+    ソリューション全体に共通のビルド設定（設計書 第12.7節、段階0の指示書 制約11・12）。
     このファイル、Directory.Packages.props、.editorconfig、src/Custos.Analyzers は
     適合テストと同じく、人間の承認なしに変えない。検査を緩める変更は特に禁止。
   -->
@@ -20,7 +20,7 @@
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
 
-    <!-- 再現性（指示書 制約10）：ロックファイルで依存の版を固定する -->
+    <!-- 再現性（段階0の指示書 制約10）：ロックファイルで依存の版を固定する -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RestoreLockedMode Condition="'$(CUSTOS_LOCKED_RESTORE)' == 'true'">true</RestoreLockedMode>
     <Deterministic>true</Deterministic>

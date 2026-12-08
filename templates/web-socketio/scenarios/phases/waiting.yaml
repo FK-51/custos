@@ -1,4 +1,4 @@
-# TODO: アプリに合わせて書き換える（ひな形。元は my-app の検証用リポジトリ）
+# TODO: アプリに合わせて書き換える（ひな形。最初の対象アプリの検証用リポジトリから取り出した）
 # 局面 waiting：alice が部屋を作り、bob が入った（まだ ready ではない）。eve は登録済みの部外者、anon は未登録
 version: 1
 name: phase-waiting

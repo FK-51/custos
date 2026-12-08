@@ -17,7 +17,7 @@ public sealed record StaticRule(string Id, Regex Pattern, Severity Severity, int
 /// 依存ライブラリの検査と静的解析（設計書 第26.7節。AIは使わない）。対象アプリのリポジトリは読むだけ。
 /// - 静的解析：SQL の組み立て方、危険な関数の使用、秘密の値の埋め込み。パターンの一致は候補（段階2）。秘密の値の埋め込みだけは段階1とする。
 /// - 依存ライブラリ：package-lock.json の版を、検証用リポジトリの rules/advisories.json（脆弱性の情報）と照らし合わせる。
-///   検証環境は外部へ通信しないので（指示書 制約4）、脆弱性の情報は人間が外で更新して置く。ないときは「未確認」とする。
+///   検証環境は外部へ通信しないので（段階0の指示書 制約4）、脆弱性の情報は人間が外で更新して置く。ないときは「未確認」とする。
 /// </summary>
 public static partial class StaticChecks
 {

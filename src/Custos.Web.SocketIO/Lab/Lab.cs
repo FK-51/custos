@@ -562,7 +562,7 @@ public sealed class Lab : IAsyncDisposable
     }
 
     /// <summary>
-    /// 外からの完了待ち（custos settle、指示書 タスク7）。通信（ping/pong を除く）と DB のファイルの更新が、
+    /// 外からの完了待ち（custos settle、段階0の指示書 タスク7）。通信（ping/pong を除く）と DB のファイルの更新が、
     /// quiet の間止まるまで待つ。上限の時間を過ぎたら失敗として返す。
     /// </summary>
     public async Task<SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken)
@@ -614,7 +614,7 @@ public sealed class Lab : IAsyncDisposable
         return await ops.CallObjectAsync("db.hash", new JsonObject { ["db"] = DbPathInOps }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>アプリのコンテナの標準出力と標準エラー出力（指示書 タスク8）。</summary>
+    /// <summary>アプリのコンテナの標準出力と標準エラー出力（段階0の指示書 タスク8）。</summary>
     public async Task<string> AppLogsAsync(DateTimeOffset? since, CancellationToken cancellationToken)
     {
         var args = new List<string> { "logs", "--timestamps" };

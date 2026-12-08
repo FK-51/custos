@@ -5,7 +5,7 @@ namespace Custos.Web.SocketIO.Tests;
 
 /// <summary>
 /// 公式の JavaScript の実装（socket.io-parser 4.2.7、engine.io-parser 5.2.3）で作った正解のデータと、
-/// C# の読み解きの結果が一致することを確かめる（指示書 タスク5）。正解は tests/oracle-node/gen-fixtures.js が作る。
+/// C# の読み解きの結果が一致することを確かめる（段階0の指示書 タスク5）。正解は tests/oracle-node/gen-fixtures.js が作る。
 /// </summary>
 public class OracleFixtureTests
 {

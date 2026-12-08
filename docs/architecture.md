@@ -16,7 +16,7 @@
 
 ## 2. 実行時の構成（ローカル検証）
 
-Docker（colima のプロファイル `custos`、`DOCKER_HOST=unix://$HOME/.colima/custos/docker.sock`、`DOCKER_CONFIG=<data>/docker-config`）。
+Docker（`DOCKER_HOST`。省くと、colima のプロファイル `custos` のソケット（`~/.colima/custos/docker.sock`）があればそれ、なければ Docker の既定。`DOCKER_CONFIG=<data>/docker-config`）。
 compose のファイルは `environment.yaml` から生成し、`<data>/compose/` に置く。
 
 | コンテナ | イメージ | ネットワーク | 役割 |

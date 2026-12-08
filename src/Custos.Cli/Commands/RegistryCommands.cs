@@ -6,7 +6,7 @@ using Custos.Registry.Git;
 
 namespace Custos.Cli.Commands;
 
-/// <summary>バグの登録簿とコミットの分類（設計書 第20章、指示書 タスク11）。</summary>
+/// <summary>バグの登録簿とコミットの分類（設計書 第20章、段階0の指示書 タスク11）。</summary>
 public static class RegistryCommands
 {
     /// <summary>custos bug add（追記だけの入口。一覧や検索は付けない）。</summary>
@@ -89,7 +89,7 @@ public static class RegistryCommands
     }
 
     /// <summary>
-    /// 書き込んではいけないリポジトリ（利用者の元のリポジトリ。指示書 制約1）。環境変数 CUSTOS_READONLY_REPOS（: 区切り）で指定する。
+    /// 書き込んではいけないリポジトリ（利用者の元のリポジトリ。段階0の指示書 制約1）。環境変数 CUSTOS_READONLY_REPOS（: 区切り）で指定する。
     /// 対象アプリの作業用の複製（CUSTOS_APP_REPO）には、修正をコミットしてよい（設計書 第12.6節「アプリのリポジトリには、修正AIが書き込む」）。
     /// </summary>
     public static void RefuseReadOnly(string repo)

@@ -1,4 +1,4 @@
-# TODO: アプリに合わせて書き換える（ひな形。元は my-app の検証用リポジトリ）
+# TODO: アプリに合わせて書き換える（ひな形。最初の対象アプリの検証用リポジトリから取り出した）
 # 局面 finished：alice と bob の対局が終わった（ボットで最後まで）。eve は部外者、anon は未登録
 version: 1
 name: phase-finished

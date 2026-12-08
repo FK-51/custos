@@ -10,7 +10,7 @@ using Custos.Web.SocketIO.Scenarios;
 
 namespace Custos.Web.SocketIO.Conformance;
 
-/// <summary>Web（Socket.IO）の適合テストの項目の一覧（設計書 第17.3節、指示書 第5章）。</summary>
+/// <summary>Web（Socket.IO）の適合テストの項目の一覧（設計書 第17.3節、段階0の指示書 第5章）。</summary>
 public static class WebConformance
 {
     /// <summary>段階0の項目（A、B、C、E）。段階1以降の項目（D、F、能力依存）も加える。</summary>
@@ -45,7 +45,7 @@ public static class WebConformance
         new F4Variance(),
     ];
 
-    /// <summary>わざと壊す確認（指示書 第5.2節）：壊し方と、不合格になるべき項目。</summary>
+    /// <summary>わざと壊す確認（段階0の指示書 第5.2節）：壊し方と、不合格になるべき項目。</summary>
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> BreakageExpectations = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
     {
         [ComposeWriter.Breaks.ConfigMissingRequired] = ["A-2"],

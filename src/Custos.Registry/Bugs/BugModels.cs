@@ -61,7 +61,7 @@ public sealed record BugChange(long Seq, string BugId, DateTimeOffset At, string
 public sealed record BugLink(string BugId, string Kind, string Reference, DateTimeOffset At);
 
 /// <summary>
-/// 値の検査。found_by、found_stage、目立ち度、重大度、ID の形を決める（設計書 第20.7節、指示書 タスク11）。
+/// 値の検査。found_by、found_stage、目立ち度、重大度、ID の形を決める（設計書 第20.7節、段階0の指示書 タスク11）。
 /// </summary>
 public static partial class BugValues
 {

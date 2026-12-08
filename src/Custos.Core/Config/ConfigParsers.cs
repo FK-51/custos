@@ -762,7 +762,7 @@ public static partial class ConfigParsers
                 {
                     if (!reference.Contains("@sha256:", StringComparison.Ordinal))
                     {
-                        value.Error("イメージはダイジェスト（@sha256:...）で固定してください（指示書 制約10）");
+                        value.Error("イメージはダイジェスト（@sha256:...）で固定してください（段階0の指示書 制約10）");
                     }
 
                     baseImages[name] = reference;

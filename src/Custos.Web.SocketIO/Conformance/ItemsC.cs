@@ -9,11 +9,11 @@ using Custos.Web.SocketIO.Scenarios;
 
 namespace Custos.Web.SocketIO.Conformance;
 
-/// <summary>C-1：UI から既知のデータを作り、状態の読み取り結果と一致すること（指示書 タスク8）。</summary>
+/// <summary>C-1：UI から既知のデータを作り、状態の読み取り結果と一致すること（段階0の指示書 タスク8）。</summary>
 public sealed class C1UiMatchesState : WebItem
 {
     /// <inheritdoc />
-    public override ConformanceItemInfo Info { get; } = new("C-1", ConformanceCategory.C, ItemKind.Required, "共通", "画面で作ったデータと、状態の読み取り結果が一致", "第17.3節 C、指示書 タスク8");
+    public override ConformanceItemInfo Info { get; } = new("C-1", ConformanceCategory.C, ItemKind.Required, "共通", "画面で作ったデータと、状態の読み取り結果が一致", "第17.3節 C、段階0の指示書 タスク8");
 
     /// <inheritdoc />
     public override async Task<ItemResult> RunAsync(ConformanceContext context, CancellationToken cancellationToken)
@@ -118,7 +118,7 @@ public sealed class C2Screenshots : WebItem
 public sealed class C3Logs : WebItem
 {
     /// <inheritdoc />
-    public override ConformanceItemInfo Info { get; } = new("C-3", ConformanceCategory.C, ItemKind.Required, "共通", "わざと出したログ行と、ブラウザのコンソールエラーが集まる", "第17.3節 C、指示書 タスク8");
+    public override ConformanceItemInfo Info { get; } = new("C-3", ConformanceCategory.C, ItemKind.Required, "共通", "わざと出したログ行と、ブラウザのコンソールエラーが集まる", "第17.3節 C、段階0の指示書 タスク8");
 
     /// <inheritdoc />
     public override async Task<ItemResult> RunAsync(ConformanceContext context, CancellationToken cancellationToken)
@@ -157,13 +157,13 @@ public sealed class C3Logs : WebItem
 }
 
 /// <summary>
-/// C-4：既知の通信が記録に残ること（指示書 タスク5）。スクリプトクライアントで送ったイベントと受け取ったイベントが、過不足なく記録にある。
+/// C-4：既知の通信が記録に残ること（段階0の指示書 タスク5）。スクリプトクライアントで送ったイベントと受け取ったイベントが、過不足なく記録にある。
 /// ポーリングだけ、WebSocket だけ、切り替える場合の3通り。
 /// </summary>
 public sealed class C4Records : WebItem
 {
     /// <inheritdoc />
-    public override ConformanceItemInfo Info { get; } = new("C-4", ConformanceCategory.C, ItemKind.Required, "共通", "既知の通信が過不足なく記録に残る（ポーリング、WebSocket、切り替えの3通り）", "第17.3節 C、指示書 タスク5");
+    public override ConformanceItemInfo Info { get; } = new("C-4", ConformanceCategory.C, ItemKind.Required, "共通", "既知の通信が過不足なく記録に残る（ポーリング、WebSocket、切り替えの3通り）", "第17.3節 C、段階0の指示書 タスク5");
 
     /// <inheritdoc />
     public override async Task<ItemResult> RunAsync(ConformanceContext context, CancellationToken cancellationToken)

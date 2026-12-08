@@ -6,11 +6,11 @@ using Custos.Core.Util;
 
 namespace Custos.Cli.Commands;
 
-/// <summary>custos conformance（指示書 タスク10、設計書 第17章）。</summary>
+/// <summary>custos conformance（段階0の指示書 タスク10、設計書 第17章）。</summary>
 public static class ConformanceCommands
 {
     /// <summary>
-    /// 適合テストを実行する。--item で項目を選ぶ。--break で「わざと壊す確認」をする（指示書 第5.2節）。
+    /// 適合テストを実行する。--item で項目を選ぶ。--break で「わざと壊す確認」をする（段階0の指示書 第5.2節）。
     /// --all-breakage で、すべての壊し方について、壊すべき項目が不合格になることを確かめる。
     /// </summary>
     public static async Task<int> RunAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
@@ -79,7 +79,7 @@ public static class ConformanceCommands
         return report;
     }
 
-    /// <summary>わざと壊す確認をすべて行う（指示書 第5.2節）。</summary>
+    /// <summary>わざと壊す確認をすべて行う（段階0の指示書 第5.2節）。</summary>
     private static async Task<int> AllBreakageAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
     {
         var rows = new JsonArray();
@@ -117,7 +117,7 @@ public static class ConformanceCommands
         var run = context.Results.Begin("breakage", context.Config.Hash, context.Config.FileHashes);
         run.WriteJson("breakage.json", rows);
         var markdown = new StringBuilder();
-        markdown.AppendLine("# わざと壊す確認（指示書 第5.2節）");
+        markdown.AppendLine("# わざと壊す確認（段階0の指示書 第5.2節）");
         markdown.AppendLine();
         markdown.AppendLine("| わざと作る状態 | 不合格になるべき項目 | 結果 | 実行 |");
         markdown.AppendLine("|---|---|---|---|");

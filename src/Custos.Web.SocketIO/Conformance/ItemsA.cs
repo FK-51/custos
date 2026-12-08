@@ -104,7 +104,7 @@ public sealed class A2ConfigFormat : WebItem
 public sealed class A3StateReadable : WebItem
 {
     /// <inheritdoc />
-    public override ConformanceItemInfo Info { get; } = new("A-3", ConformanceCategory.A, ItemKind.Required, "共通", "状態スキーマの各キーが読めて、型が一致", "第17.3節 A、指示書 タスク7");
+    public override ConformanceItemInfo Info { get; } = new("A-3", ConformanceCategory.A, ItemKind.Required, "共通", "状態スキーマの各キーが読めて、型が一致", "第17.3節 A、段階0の指示書 タスク7");
 
     /// <inheritdoc />
     public override async Task<ItemResult> RunAsync(ConformanceContext context, CancellationToken cancellationToken)

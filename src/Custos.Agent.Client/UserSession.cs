@@ -25,7 +25,7 @@ public sealed record ReceivedEvent(long Seq, DateTimeOffset Ts, string Event, Js
 
 /// <summary>
 /// 1人の利用者の接続（SocketIOClient）。受け取ったイベントをすべて記録し、待ち合わせに使う。
-/// 通信は通常のブラウザと見分けがつかないよう、ブラウザと同じヘッダーを付ける（指示書 制約5）。
+/// 通信は通常のブラウザと見分けがつかないよう、ブラウザと同じヘッダーを付ける（段階0の指示書 制約5）。
 /// </summary>
 public sealed class UserSession : IAsyncDisposable
 {

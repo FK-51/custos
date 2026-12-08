@@ -92,7 +92,7 @@ public sealed record ItemResult(
 
 /// <summary>
 /// 適合テストを走らせるときの文脈。アダプタは自分の部品を Services に入れて項目に渡す。
-/// Breakage は「わざと壊す確認」（指示書 第5.2節）で使う、壊し方の名前。
+/// Breakage は「わざと壊す確認」（段階0の指示書 第5.2節）で使う、壊し方の名前。
 /// </summary>
 public sealed class ConformanceContext
 {
@@ -185,7 +185,7 @@ public sealed record ConformanceReport(
         ?? throw new Util.CustosException($"適合テストの結果を読めません：{path}");
 }
 
-/// <summary>適合テストを走らせ、JSON と人が読む要約を書く（指示書 タスク10）。</summary>
+/// <summary>適合テストを走らせ、JSON と人が読む要約を書く（段階0の指示書 タスク10）。</summary>
 public static class ConformanceRunner
 {
     /// <summary>項目を順に実行する。selected が空でなければ、その ID だけを実行する。</summary>

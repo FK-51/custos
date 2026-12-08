@@ -43,7 +43,7 @@ public sealed class ScenarioRunner
     public IDictionary<string, JsonNode?> Variables => _variables;
 
     /// <summary>
-    /// 通常のブラウザと同じヘッダー（指示書 制約5）。ユーザーエージェントは、ブラウザの部品が使う値と同じにする。
+    /// 通常のブラウザと同じヘッダー（段階0の指示書 制約5）。ユーザーエージェントは、ブラウザの部品が使う値と同じにする。
     /// </summary>
     public async Task<JsonObject> BrowserLikeHeadersAsync(CancellationToken cancellationToken)
     {

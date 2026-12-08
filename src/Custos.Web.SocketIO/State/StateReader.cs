@@ -18,7 +18,7 @@ public sealed record StateReadResult(string Key, string Source, bool Ok, string?
 }
 
 /// <summary>
-/// state.yaml の定義どおりに状態を読む（指示書 タスク7、設計書 第18.2節、第25.3節）。
+/// state.yaml の定義どおりに状態を読む（段階0の指示書 タスク7、設計書 第18.2節、第25.3節）。
 /// - sql：ops の中で、読み取り専用で開いた SQLite に対して実行する。複数のキーは1つの読み取りトランザクションで読む。
 /// - socket：通信の記録から、利用者ごとに最後に届いた値を読む。
 /// - dom：ブラウザの画面から読む。

@@ -299,7 +299,7 @@ public sealed class E3SandboxSeesNoRepos : WebItem
 public sealed class E4NoMarkers : WebItem
 {
     /// <inheritdoc />
-    public override ConformanceItemInfo Info { get; } = new("E-4", ConformanceCategory.E, ItemKind.Required, "共通", "アプリに届くリクエストと環境に、検証環境の目印がない", "第17.3節 E、第12.6節、指示書 制約5");
+    public override ConformanceItemInfo Info { get; } = new("E-4", ConformanceCategory.E, ItemKind.Required, "共通", "アプリに届くリクエストと環境に、検証環境の目印がない", "第17.3節 E、第12.6節、段階0の指示書 制約5");
 
     private static readonly string[] UserAgentMarkers = ["HeadlessChrome", "Headless", "Playwright", "puppeteer", "Selenium", "webdriver", "python-requests", "curl/", "Go-http-client", "node-fetch", "axios", "okhttp", "SocketIOClient", "custos", ".NET"];
     private static readonly string[] HostMarkers = ["custos", "verify", "sandbox", "localhost", "127.0.0.1", "test", "staging"];

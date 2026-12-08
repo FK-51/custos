@@ -243,7 +243,7 @@
       }
     },
     {
-      "name": "event-my-app-player-choice",
+      "name": "event-player-choice",
       "encoded": [
         {
           "text": "2[\"playerChoice\",{\"roomId\":\"room-AbCdEf123\",\"choice\":3}]"

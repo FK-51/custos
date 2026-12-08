@@ -356,7 +356,7 @@ public sealed record NetworkConditions(long? BandwidthBps, TimeSpan? Latency, Ti
 /// <param name="VariancePercentile">
 /// ばらつき（F-4 の変動係数）を見る応答時間のパーセンタイル（0〜1。既定は 0.99）。
 /// 通信の損失のあるプロファイルでは、TCP の再送に当たる手の割合が 1 % 前後になり、99パーセンタイルが再送の境目に乗って
-/// 計測ごとに大きく振れることがある（my-app の mini-1 では 150 ms と 300 ms の2つの山。変動係数 38 %）。
+/// 計測ごとに大きく振れることがある（最初の対象アプリの mini-1 では 150 ms と 300 ms の2つの山。変動係数 38 %）。
 /// </param>
 public sealed record ValidityCriteria(
     double LoadCpuMax,

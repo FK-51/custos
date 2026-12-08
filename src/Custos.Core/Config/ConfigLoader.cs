@@ -44,7 +44,7 @@ public sealed record ConfigLoadResult(
 /// <summary>検証用リポジトリの config/ を読む。</summary>
 public static class ConfigLoader
 {
-    /// <summary>段階0で必須のファイル（指示書 タスク2）。</summary>
+    /// <summary>段階0で必須のファイル（段階0の指示書 タスク2）。</summary>
     public static readonly IReadOnlyList<string> RequiredFiles = ["app.yaml", "state.yaml", "environment.yaml", "authority.yaml"];
 
     /// <summary>書式を定めているファイル（設計書 第18.1節）。</summary>

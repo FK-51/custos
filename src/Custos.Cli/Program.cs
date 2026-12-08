@@ -2,7 +2,7 @@ using Custos.Cli;
 using Custos.Cli.Commands;
 using Custos.Core.Util;
 
-// コマンド custos（指示書 付録A）。管理側のホストで動く。
+// コマンド custos（段階0の指示書 付録A）。管理側のホストで動く。
 // 値を取らない指定（CliArgs.Flag で読むもの）。ここにない名前は、次の引数を値として読む
 var flags = new HashSet<string>(StringComparer.Ordinal)
 {

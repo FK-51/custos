@@ -1,4 +1,4 @@
-# TODO: アプリに合わせて書き換える（ひな形。元は my-app の検証用リポジトリ）
+# TODO: アプリに合わせて書き換える（ひな形。最初の対象アプリの検証用リポジトリから取り出した）
 # 権威マップ（設計書 第15章、第18.3節、第25.4〜25.6節）
 version: 1
 actors: [owner, member, current_player, other_player, outsider, spectator, anonymous]

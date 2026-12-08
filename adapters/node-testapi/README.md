@@ -24,7 +24,7 @@ ENV NODE_OPTIONS="--require /opt/verify-testapi/index.js" \
     VERIFY_TEST_API_FAULTS=/opt/verify-faults/faults.js
 ```
 
-`example/Dockerfile.testbuild` に同じものを置いてある。my-app のように1つのコンテナで turbo が複数の Node のプロセス（ゲームサーバーと Next.js）を起動する場合でも、`NODE_OPTIONS` は全部のプロセスに渡るが、有効になるのは引数が `VERIFY_TEST_API_PROCESS_MATCH`（既定 `dist/index\.js`）に合うプロセス（ゲームサーバー）だけである。
+`example/Dockerfile.testbuild` に同じものを置いてある。最初の対象アプリのように1つのコンテナで turbo が複数の Node のプロセス（ゲームサーバーと Next.js）を起動する場合でも、`NODE_OPTIONS` は全部のプロセスに渡るが、有効になるのは引数が `VERIFY_TEST_API_PROCESS_MATCH`（既定 `dist/index\.js`）に合うプロセス（ゲームサーバー）だけである。
 
 有効にしたプロセスでは、`VERIFY_TEST_API*` の環境変数と、`NODE_OPTIONS` の中のこの部品の `--require` を、`process.env` から消す（アプリが環境変数を見て検証中だけ振る舞いを変える余地を減らすため。第12.6節）。残す場合は `VERIFY_TEST_API_KEEP_ENV=1`。
 
@@ -68,7 +68,7 @@ ENV NODE_OPTIONS="--require /opt/verify-testapi/index.js" \
 | `quiet_ms` | 100 | コールバックが一度も走らない時間がこれだけ続いたら「空」とみなす |
 | `timeout_ms` | 10000 | 上限。過ぎたら 504 と `settled: false` |
 | `short_timer_ms` | 1000 | これ以下の1回きりのタイマー（アプリのもの）は、発火するまで待つ |
-| `flush_timers_under_ms` | 0 | 0 より大きければ、これ以下の1回きりのタイマーを、時計を進めて今すぐ発火させる（例：my-app の切断後の掃除 2秒、終局後の掃除 10秒） |
+| `flush_timers_under_ms` | 0 | 0 より大きければ、これ以下の1回きりのタイマーを、時計を進めて今すぐ発火させる（例：最初の対象アプリの切断後の掃除 2秒、終局後の掃除 10秒） |
 
 待つもの：
 
@@ -77,7 +77,7 @@ ENV NODE_OPTIONS="--require /opt/verify-testapi/index.js" \
 3. 仕事の根：`VERIFY_TEST_API_WORK_TYPES` の型の非同期資源（Prisma 6 は問い合わせごとに `prisma-client-request` を作る）の中で作られた Promise が、すべて解決している。Prisma 6.19.2 で、385ms かかる問い合わせの完了まで待つことを確かめた。
 4. 短いタイマー：`short_timer_ms` 以下の1回きりのタイマーが発火している。
 
-待たないもの：長いタイマー（my-app の手番の制限時間 65秒など）、利用者の入力を待っている Promise、待ち受け中のソケットのような残り続ける資源、通信の層の生存確認のタイマー。時計を止めている間の偽装したタイマーは、待っても進まないので `frozen_timers` に報告するだけにする。
+待たないもの：長いタイマー（最初の対象アプリの手番の制限時間 65秒など）、利用者の入力を待っている Promise、待ち受け中のソケットのような残り続ける資源、通信の層の生存確認のタイマー。時計を止めている間の偽装したタイマーは、待っても進まないので `frozen_timers` に報告するだけにする。
 
 応答（成功）：
 

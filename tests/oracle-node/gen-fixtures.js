@@ -45,7 +45,7 @@ const socketioCases = [
   { name: 'event-empty-containers', packet: { type: PacketType.EVENT, nsp: '/', data: ['empty', [], {}, ''] } },
   { name: 'event-escapes', packet: { type: PacketType.EVENT, nsp: '/', data: ['s', 'quote" backslash\\ newline\n tab\t ctrl\u0001 rs\u001e end'] } },
   { name: 'event-proto-keys', packet: { type: PacketType.EVENT, nsp: '/', data: ['p', JSON.parse('{"__proto__":{"polluted":true},"constructor":{"prototype":{}}}')] } },
-  { name: 'event-my-app-player-choice', packet: { type: PacketType.EVENT, nsp: '/', data: ['playerChoice', { roomId: 'room-AbCdEf123', choice: 3 }] } },
+  { name: 'event-player-choice', packet: { type: PacketType.EVENT, nsp: '/', data: ['playerChoice', { roomId: 'room-AbCdEf123', choice: 3 }] } },
   { name: 'event-with-ack-id', packet: { type: PacketType.EVENT, nsp: '/', id: 12, data: ['ask', { q: 1 }] } },
   { name: 'event-with-ack-id-0', packet: { type: PacketType.EVENT, nsp: '/', id: 0, data: ['registPlayer', { name: 'alice' }] } },
   { name: 'event-with-large-ack-id', packet: { type: PacketType.EVENT, nsp: '/', id: 123456789, data: ['x'] } },

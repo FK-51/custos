@@ -1,6 +1,6 @@
 # Custos
 
-AI エージェントが書いたアプリを、AI エージェントに検証させるためのフレームワークです。名前はラテン語の「番人」から来ています。
+AI エージェントが書いたアプリを、AI エージェントに検証させるためのフレームワークです。名前はラテン語の「番人」から来ています（同じ名前のほかのソフトウェアとは関係ありません）。
 
 - 人が全行をレビューする代わりに、検証環境と判定器を用意し、AI がバグを探して直すループを回します。
 - 目標はバグがゼロだと証明することではありません。残っているバグの量を推定し、それをもとにリリースを判断します。
@@ -14,6 +14,7 @@ AI エージェントが書いたアプリを、AI エージェントに検証�
 | [docs/design.md](docs/design.md) | 設計書。考え方と決まりごと。ほかの文書と食い違うときは、これが優先します |
 | [docs/architecture.md](docs/architecture.md) | 実装の構成。部品の分け方と約束事 |
 | [docs/agents/developer.md](docs/agents/developer.md) | アプリのコードを書く AI 向けの指示書 |
+| [docs/stage0-instructions.md](docs/stage0-instructions.md) | 開発の始めに、フレームワークを作る AI に渡した段階0の作業指示書（記録として残すもの）。コードのコメントの「段階0の指示書」はこれを指します |
 
 ## 置き場所
 
@@ -28,7 +29,7 @@ custos は、次の4つを互いの外に置いて使います。
 
 ## ビルドとテスト
 
-.NET 10 SDK が要ります。
+.NET 10 SDK が要ります。検証環境を動かすには、Docker（Docker Compose を含む）も要ります。
 
 ```sh
 dotnet build src/Custos.Cli --artifacts-path artifacts
@@ -224,3 +225,7 @@ custos は、次の順に指示書を探し、見つかった場所を節に書�
 - [設計書 第12.6節](docs/design.md#126-隔離)：隔離と、エージェントの起動
 - [設計書 第18.9節](docs/design.md#189-役割ごとのエージェントとモデルagentsyaml)：agents.yaml
 - [設計書 第20章](docs/design.md#20-バグの登録簿とコミットの管理)：バグの登録簿とコミットの管理
+
+## ライセンス
+
+[MIT License](LICENSE)
