@@ -225,7 +225,3 @@ custos は、次の順に指示書を探し、見つかった場所を節に書�
 - [設計書 第12.6節](docs/design.md#126-隔離)：隔離と、エージェントの起動
 - [設計書 第18.9節](docs/design.md#189-役割ごとのエージェントとモデルagentsyaml)：agents.yaml
 - [設計書 第20章](docs/design.md#20-バグの登録簿とコミットの管理)：バグの登録簿とコミットの管理
-
-## ライセンス
-
-[MIT License](LICENSE)
