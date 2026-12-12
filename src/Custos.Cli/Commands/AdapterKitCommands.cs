@@ -43,12 +43,19 @@ public static class AdapterKitCommands
         }
 
         var started = DateTimeOffset.UtcNow;
+
+        // 版は、回す前に取る（回したのはこの版のコード）。回している間に変わったら、取り込みに使えない記録にする
+        var (commit, dirty) = await KitPlaces.FrameworkCommitAsync(framework, cancellationToken).ConfigureAwait(false);
+        var kitVersion = KitPlaces.KitVersion(framework);
+        var driverVersion = KitPlaces.DriverVersion(framework, driver);
+        var subjectVersions = subjects.Select(s => s.Version).ToList();
         var environment = new CliKitEnvironment(framework, kitData, args.Get("docker-host"), CliContext.Log);
         var runner = new KitRunner(environment, new KitOptions(set, trials, only), framework, CliContext.Log);
         var results = await runner.RunAsync(subjects, cancellationToken).ConfigureAwait(false);
-        var (commit, dirty) = await KitPlaces.FrameworkCommitAsync(framework, cancellationToken).ConfigureAwait(false);
+        var changedDuringRun = KitPlaces.KitVersion(framework) != kitVersion || KitPlaces.DriverVersion(framework, driver) != driverVersion
+            || !subjects.Select(s => s.Version).SequenceEqual(subjectVersions, StringComparer.Ordinal);
         var passed = results.Count > 0 && results.All(r => r.Outcome != KitCheckResult.Failed);
-        var complete = only == null && !quick && trials >= 100;
+        var complete = only == null && !quick && trials >= 100 && !changedDuringRun;
         var record = new JsonObject
         {
             ["kind"] = "adapter-verify",
@@ -58,6 +65,7 @@ public static class AdapterKitCommands
             ["quick"] = quick,
             ["only"] = only == null ? null : new JsonArray(only.Order(StringComparer.Ordinal).Select(o => (JsonNode?)JsonValue.Create(o)).ToArray()),
             ["complete"] = complete,
+            ["changed_during_run"] = changedDuringRun,
             ["passed"] = passed,
             ["started_at"] = started.ToString("O", CultureInfo.InvariantCulture),
             ["finished_at"] = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
@@ -65,8 +73,8 @@ public static class AdapterKitCommands
             {
                 ["framework_commit"] = commit,
                 ["framework_dirty"] = dirty,
-                ["kit"] = KitPlaces.KitVersion(framework),
-                ["driver"] = KitPlaces.DriverVersion(framework, driver),
+                ["kit"] = kitVersion,
+                ["driver"] = driverVersion,
                 ["driver_declaration"] = runner.Declaration == null ? null : new JsonObject
                 {
                     ["name"] = runner.Declaration.Name,
@@ -75,10 +83,10 @@ public static class AdapterKitCommands
                     ["capabilities"] = new JsonArray(runner.Declaration.Capabilities.Select(c => (JsonNode?)JsonValue.Create($"{c.Name}@{c.Version.ToString(CultureInfo.InvariantCulture)}")).ToArray()),
                 },
                 ["in_app_part_override"] = Environment.GetEnvironmentVariable("CUSTOS_KIT_IN_APP_PART"),
-                ["subjects"] = new JsonArray(subjects.Select(s => (JsonNode?)new JsonObject
+                ["subjects"] = new JsonArray(subjects.Select((s, i) => (JsonNode?)new JsonObject
                 {
                     ["name"] = s.Hidden ? "hidden" : s.Name,
-                    ["version"] = s.Version,
+                    ["version"] = subjectVersions[i],
                 }).ToArray()),
             },
             ["results"] = new JsonArray(results.Select(r => (JsonNode?)r.ToJson()).ToArray()),

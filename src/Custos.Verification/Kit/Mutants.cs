@@ -96,10 +96,10 @@ public static class KitMutants
             "shift_correlation" => new FactsFilterDriver(driver, (facts, all) => facts.Select(f => f is MessageFact { Channel: MessageChannel.Response, Correlation: { } c } m && long.TryParse(c, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? m with { Correlation = (n + 1).ToString(CultureInfo.InvariantCulture) } : f).ToList()),
             "drop_unreadable" => new FactsFilterDriver(driver, (facts, all) => facts.Where(f => f is not UnreadableFact && !(f is MessageFact { Valid: false })).ToList()),
             "mislabel_user" => new FactsFilterDriver(driver, (facts, all) => MislabelUsers(facts, all)),
-            "lag_facts" => new FactsFilterDriver(driver, (facts, all) => facts.Where(f => f.At <= DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(p["lag_ms"]?.GetValue<int>() ?? 3000)).ToList()),
+            "lag_facts" => new FactsFilterDriver(driver, (facts, all) => facts.Where(f => f.At <= DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Int(p["lag_ms"], 3000))).ToList()),
             "drop_close" => new FactsFilterDriver(driver, (facts, all) => facts.Where(f => f is not ConnectionFact { Event: ConnectionEvent.Closed }).ToList()),
             "fix_inputs" => new FixInputsDriver(driver),
-            "fake_send" => new FakeSendDriver(driver, p["every"]?.GetValue<int>() ?? 3),
+            "fake_send" => new FakeSendDriver(driver, Int(p["every"], 3)),
             "reset_leftover" => new ResetLeftoverDriver(driver),
             "settle_early" => new SettleEarlyDriver(driver),
             "clock_noop" => new ClockNoopDriver(driver),
@@ -112,13 +112,17 @@ public static class KitMutants
         };
     }
 
+    /// <summary>設定の整数（YAML から読んだ数は long になるので、型によらずに読む）。</summary>
+    private static int Int(JsonNode? node, int fallback) =>
+        node is JsonValue value && int.TryParse(value.ToJsonString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) ? number : fallback;
+
     private static bool Targets(MessageFact m, JsonObject p) =>
         (p["name"]?.ToString() is not { } name || m.Name == name)
         && (p["direction"]?.ToString() is not { } direction || (direction == "from_app" ? m.Direction == MessageDirection.FromApp : m.Direction == MessageDirection.ToApp));
 
     private static List<Fact> DropMessages(IReadOnlyList<Fact> facts, JsonObject p)
     {
-        var every = Math.Max(1, p["every"]?.GetValue<int>() ?? 2);
+        var every = Math.Max(1, Int(p["every"], 2));
         var firstPerConnection = p["mode"]?.ToString() == "first_per_connection";
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var result = new List<Fact>();

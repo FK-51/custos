@@ -301,6 +301,34 @@ public sealed class KitMutantTests
     }
 
     [Fact]
+    public void EveryMutantReadFromYamlCanBeApplied()
+    {
+        var root = Workspace.FindFrameworkRepo();
+        var mutants = KitMutants.Load(Path.Combine(root, "kit", "mutants", "visible", "web-socketio.yaml"), hidden: false).ToList();
+        var dir = Directory.CreateTempSubdirectory("custos-mutants-");
+        try
+        {
+            // 隠しの変異と同じ書き方（数の設定は YAML から long で届く）
+            var extra = Path.Combine(dir.FullName, "web-socketio.yaml");
+            File.WriteAllText(extra, "version: 1\nmutants:\n  - { id: X1, kind: lag_facts, parameters: { lag_ms: 3000 }, checks: [observation] }\n  - { id: X2, kind: fake_send, parameters: { every: 3 }, checks: [operation] }\n  - { id: X3, kind: drop_messages, parameters: { every: 2, name: turn }, checks: [observation] }\n");
+            mutants.AddRange(KitMutants.Load(extra, hidden: true));
+            var (_, facts) = Sample();
+            foreach (var mutant in mutants)
+            {
+                var driver = KitMutants.Wrap(FactsOnlyDriver(facts), mutant);
+                if (mutant.Kind is "drop_messages" or "alter_payload" or "fabricate_messages" or "swap_connections" or "shift_correlation" or "drop_unreadable" or "mislabel_user" or "lag_facts" or "drop_close")
+                {
+                    Assert.NotNull(driver.Facts(0));
+                }
+            }
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void StateCheckFindsStaleAndMissingValues()
     {
         var expected = new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["c1"] = JsonValue.Create(37), ["c2"] = JsonValue.Create(55) };
