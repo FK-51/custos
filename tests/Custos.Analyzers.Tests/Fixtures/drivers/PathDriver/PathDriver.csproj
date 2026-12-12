@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    解析器の規則 CUS010 の見本：drivers/ の下に置いたプロジェクトは、名前によらずドライバとして扱う（Directory.Build.props の CustosLayer）。
+    検証設定の型（Custos.Core.Config）を読むので、ビルドが失敗しなければならない。
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../../../../../src/Custos.Core/Custos.Core.csproj" />
+  </ItemGroup>
+</Project>

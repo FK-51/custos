@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 違反するコードのビルドの見本（テストの中で dotnet build する）。このプロジェクトのコンパイルには入れない -->
+    <Compile Remove="Fixtures/**" />
+    <None Remove="Fixtures/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Custos.Core/Custos.Core.csproj" />
+    <ProjectReference Include="../../src/Custos.Analyzers/Custos.Analyzers.csproj" />
+  </ItemGroup>
+</Project>
