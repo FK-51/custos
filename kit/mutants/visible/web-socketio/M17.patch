@@ -1,0 +1,31 @@
+--- a/index.js
++++ b/index.js
+@@ -39,6 +39,28 @@
+   }
+   const argv = process.argv.slice(1).join(' ');
+   if (!pattern.test(argv)) return;
++  // アプリが受け取った文字列の引数（と、オブジェクトの name）の末尾に「!」を足す（アプリの振る舞いを変える）
++  const Module = require('module');
++  const load = Module._load;
++  Module._load = function patchedLoad(request, ...rest) {
++    const exported = load.call(this, request, ...rest);
++    if (request === 'socket.io' && exported && exported.Socket && !exported.Socket.prototype.__changed) {
++      const onevent = exported.Socket.prototype.onevent;
++      exported.Socket.prototype.onevent = function changed(packet) {
++        if (packet && Array.isArray(packet.data)) {
++          packet.data = packet.data.map((value, index) => {
++            if (index === 0) return value;
++            if (typeof value === 'string') return value + '!';
++            if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.name === 'string') return Object.assign({}, value, { name: value.name + '!' });
++            return value;
++          });
++        }
++        return onevent.call(this, packet);
++      };
++      exported.Socket.prototype.__changed = true;
++    }
++    return exported;
++  };
+   const api = require('./lib/testapi');
+   const keepEnv = env.VERIFY_TEST_API_KEEP_ENV === '1';
+   api.start(env);

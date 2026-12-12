@@ -228,11 +228,101 @@ public sealed class WebFoundation : IFoundation
     public Task UpAsync(FoundationUp options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return _lab.UpAsync(new UpOptions(options.Build, new HashSet<string>(StringComparer.Ordinal), null, false, options.Egress, options.AppSource), cancellationToken);
+        var kit = options.Kit is { } k ? new KitMount(k.TruthDir, k.ControlPort, k.Environment) : null;
+        return _lab.UpAsync(new UpOptions(options.Build, new HashSet<string>(StringComparer.Ordinal), null, false, options.Egress, options.AppSource, kit), cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<(int Status, string Body)> RequestAppAsync(int port, string method, string path, string? body, CancellationToken cancellationToken)
+    {
+        var ops = await _lab.OpsAsync(cancellationToken).ConfigureAwait(false);
+        var response = await ops.CallObjectAsync("http.request", new JsonObject
+        {
+            ["url"] = $"http://app:{port.ToString(System.Globalization.CultureInfo.InvariantCulture)}{path}",
+            ["method"] = method,
+            ["body"] = body,
+            ["timeout_ms"] = 10000,
+        }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+        return (response["status"]?.GetValue<int>() ?? 0, response["body"]?.GetValue<string>() ?? string.Empty);
     }
 
     /// <inheritdoc />
     public Task<int> RemoveCalibrationBuildsAsync(CancellationToken cancellationToken) => ImageBuilder.RemoveCalibrationImagesAsync(_lab.Docker, cancellationToken);
+
+    /// <inheritdoc />
+    public IReadOnlyList<TrafficRecordInfo> TrafficIndex(long sinceSeq)
+    {
+        var path = Path.Combine(_lab.State.RecordsDir, "raw.jsonl");
+        if (!File.Exists(path))
+        {
+            return [];
+        }
+
+        return RawLogReader.Read(path, sinceSeq)
+            .Where(r => r.Type is RawRecordTypes.HttpRequest or RawRecordTypes.HttpResponse or RawRecordTypes.WsMessage)
+            .Select(r => new TrafficRecordInfo(r.Seq, r.Ts, r.Type, r.BodyB64 == null ? 0 : (r.BodyB64.Length * 3 / 4) - r.BodyB64.Count(c => c == '=')))
+            .ToList();
+    }
+
+    /// <inheritdoc />
+    public void RecordSettle(SettleNote note)
+    {
+        ArgumentNullException.ThrowIfNull(note);
+        if (!_lab.HasState)
+        {
+            return;
+        }
+
+        File.AppendAllText(Path.Combine(_lab.State.RecordsDir, "settles.jsonl"), new JsonObject
+        {
+            ["at"] = note.At.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+            ["last_raw_seq"] = note.LastRawSeq,
+            ["settled"] = note.Settled,
+        }.ToJsonString() + "\n");
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<SettleNote> Settles()
+    {
+        var path = Path.Combine(_lab.State.RecordsDir, "settles.jsonl");
+        if (!File.Exists(path))
+        {
+            return [];
+        }
+
+        var list = new List<SettleNote>();
+        foreach (var line in File.ReadLines(path))
+        {
+            if (JsonNode.Parse(line) is JsonObject node && DateTimeOffset.TryParse(node["at"]?.ToString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var at))
+            {
+                list.Add(new SettleNote(at, node["last_raw_seq"]?.GetValue<long>() ?? 0, node["settled"]?.GetValue<bool>() == true));
+            }
+        }
+
+        return list;
+    }
+
+    /// <inheritdoc />
+    public bool ForwardedToApp(string text, long sinceSeq)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var path = Path.Combine(_lab.State.RecordsDir, "raw.jsonl");
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        foreach (var record in RawLogReader.Read(path, sinceSeq))
+        {
+            var toApp = record.Type == RawRecordTypes.HttpRequest || (record.Type == RawRecordTypes.WsMessage && record.Dir == "c2s");
+            if (toApp && record.BodyB64 is { } b64 && System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b64)).Contains(text, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <inheritdoc />
     public int InjectedCount(string rule, long sinceSeq)

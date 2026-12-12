@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
+using Custos.Core.Config;
 using Custos.Core.Drivers;
 using Custos.Core.Foundations;
 using Custos.Core.Util;
@@ -78,6 +79,15 @@ public static class AgentLaunchers
         _ => throw new CustosException($"AI のエージェントではありません：{agent}（使えるもの：{string.Join("、", AgentNames.Ai)}）"),
     };
 
+    /// <summary>検証環境の外のサンドボックスで動かすランチャーを作る（適合キットの作成役）。</summary>
+    public static IAgentLauncher Create(IAgentSandbox sandbox, AgentsConfig? agents, string agent) => agent switch
+    {
+        AgentNames.ClaudeCode => new ClaudeCodeLauncher(sandbox, agents),
+        AgentNames.Codex => new CodexLauncher(sandbox, agents),
+        AgentNames.GeminiCli => new GeminiCliLauncher(sandbox, agents),
+        _ => throw new CustosException($"AI のエージェントではありません：{agent}（使えるもの：{string.Join("、", AgentNames.Ai)}）"),
+    };
+
     /// <summary>
     /// 依頼を1つの文にする（役の指示を別に渡せないエージェント用）。答えの形があれば、最後の返答をその JSON だけにするよう書く。
     /// </summary>
@@ -140,21 +150,32 @@ public abstract class SandboxAgentLauncher : IAgentLauncher
         "rm -rf \"$HOME/.claude\" \"$HOME/.claude.json\" \"$HOME/.codex\" \"$HOME/.gemini\" " + AgentHome
         + "; mkdir -p " + AgentHome + "/codex " + AgentHome + "/gemini/.gemini";
 
-    /// <summary>作る。</summary>
+    /// <summary>作る（検証環境の基盤のサンドボックスと、検証設定の agents.yaml を使う）。</summary>
     protected SandboxAgentLauncher(IPlatform platform)
     {
         ArgumentNullException.ThrowIfNull(platform);
-        Platform = platform;
+        _sandbox = () => platform.Foundation.Sandbox;
+        Agents = platform.Config.Agents;
     }
+
+    /// <summary>作る（検証環境の外のサンドボックス：適合キットの作成役など）。</summary>
+    protected SandboxAgentLauncher(IAgentSandbox sandbox, AgentsConfig? agents)
+    {
+        ArgumentNullException.ThrowIfNull(sandbox);
+        _sandbox = () => sandbox;
+        Agents = agents;
+    }
+
+    private readonly Func<IAgentSandbox> _sandbox;
 
     /// <inheritdoc />
     public abstract string Agent { get; }
 
-    /// <summary>検証環境（基盤とドライバ）。</summary>
-    protected IPlatform Platform { get; }
+    /// <summary>役の割り当て（agents.yaml。費用の上限に使う）。</summary>
+    protected AgentsConfig? Agents { get; }
 
     /// <summary>基盤のサンドボックス。</summary>
-    protected IAgentSandbox Sandbox => Platform.Foundation.Sandbox;
+    protected IAgentSandbox Sandbox => _sandbox();
 
     /// <summary>コンテナの中のコマンドの名前（イメージに入っているかの確認に使う）。</summary>
     protected abstract string Executable { get; }

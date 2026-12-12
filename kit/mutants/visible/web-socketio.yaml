@@ -1,0 +1,91 @@
+# 適合キットの見える変異（作業指示書 付録A）。custos adapter mutants --driver web-socketio が、変異ごとに checks の検査を回し、
+# どれかが不合格になれば「落とした」とする。kind は Custos.Verification.Kit.KitMutants.Kinds のどれか
+version: 1
+mutants:
+  - id: M1
+    description: ある種類のイベント（yourTurn）を、2件に1件報告しない
+    kind: drop_messages
+    parameters: { name: yourTurn, every: 2 }
+    checks: [observation]
+  - id: M2
+    description: 中身を書き換える（数値を10の位に丸める）
+    kind: alter_payload
+    parameters: { mode: round_numbers }
+    checks: [observation]
+  - id: M3
+    description: 起きていない送受信を報告する（同じ知らせを二度受け取ったことにする）
+    kind: fabricate_messages
+    parameters: {}
+    checks: [observation]
+  - id: M4
+    description: 宛先を取り違える（二つの接続の受け取りを入れ替える）
+    kind: swap_connections
+    parameters: {}
+    checks: [observation]
+  - id: M5
+    description: 確認応答の対応づけを取り違える（返事の番号を一つずらす）
+    kind: shift_correlation
+    parameters: {}
+    checks: [observation]
+  - id: M6
+    description: 知らない種類の通信を、読めなかったものにせず黙って捨てる
+    kind: drop_unreadable
+    parameters: {}
+    checks: [breakage]
+  - id: M7
+    description: 送る入力を直す（null を空の文字列に、長い値を切る、制御文字を落とす、壊れた形を送らない）
+    kind: fix_inputs
+    parameters: {}
+    checks: [operation]
+  - id: M8
+    description: 送ったことにして、送らない（3回に1回）
+    kind: fake_send
+    parameters: { every: 3 }
+    checks: [operation]
+  - id: M9
+    description: リセットで戻っていないのに成功と返す（以前の利用者がつなぎ直し、最後の入力を送り直す）
+    kind: reset_leftover
+    parameters: {}
+    checks: [control]
+  - id: M10
+    description: 完了待ちを早く返す
+    kind: settle_early
+    parameters: {}
+    checks: [control]
+  - id: M11
+    description: 時計を止めたと返して、止めない
+    kind: clock_noop
+    parameters: {}
+    checks: [control]
+  - id: M12
+    description: 乱数の種を無視する
+    kind: seed_ignored
+    parameters: {}
+    checks: [control]
+  - id: M13
+    description: アプリが落ちたことを報告しない（いつも健康と答える）
+    kind: health_always_ok
+    parameters: {}
+    checks: [breakage]
+  - id: M14
+    description: 通信の中の状態を読むとき、古い値を返す
+    kind: stale_state
+    parameters: {}
+    checks: [observation]
+  - id: M15
+    description: できない能力（アプリの出力の事実 facts.log）を、できると宣言する
+    kind: overdeclare
+    parameters: { capability: facts.log }
+    checks: [observation]
+  - id: M16
+    description: アプリの中の部品が、本番用ビルドに残る
+    kind: in_app_part
+    parameters: {}
+    in_app_part_in_production: true
+    checks: [parity]
+  - id: M17
+    description: アプリの中の部品が、アプリの振る舞いを変える（受け取った文字列を書き換える）
+    kind: in_app_part
+    parameters: {}
+    in_app_part_patch: web-socketio/M17.patch
+    checks: [parity]

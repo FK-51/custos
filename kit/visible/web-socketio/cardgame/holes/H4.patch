@@ -1,0 +1,13 @@
+diff -ru a/server.js b/server.js
+--- a/server.js
++++ b/server.js
+@@ -202,8 +202,7 @@
+ 
+ function play(game, index, card, type) {
+   const at = game.hands[index].indexOf(card);
+-  if (at < 0) return false;
+-  game.hands[index].splice(at, 1);
++  if (at >= 0) game.hands[index].splice(at, 1);
+   game.played[index].push(card);
+   game.plays += 1;
+   log(game, type, index, [{ type: 'PLAY', player: index, card }]);

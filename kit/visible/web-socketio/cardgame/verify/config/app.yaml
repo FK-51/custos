@@ -1,0 +1,10 @@
+# 適合キットの見える題材（web-socketio）の検証設定。テスト用API を使う
+version: 1
+name: custos-kit-cardgame
+platform: web
+criticality: low
+required_maturity: 1
+test_api: http
+test_api_port: 3999
+adapter: web-socketio
+description: 適合キットの題材。2人のターン制カードゲーム（Node 22 + Socket.IO + node:sqlite）。真実の記録を書き出す

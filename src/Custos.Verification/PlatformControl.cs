@@ -57,7 +57,9 @@ public static class PlatformControl
             detail = $"通信の静止 {(networkQuietFor == TimeSpan.MaxValue ? "（通信なし）" : $"{networkQuietFor.TotalMilliseconds:0} ms")}、DB の静止 {dbQuietFor.TotalMilliseconds:0} ms、処理中の要求 {activity.OpenRequests}";
             if (activity.OpenRequests == 0 && networkQuietFor >= quiet && dbQuietFor >= quiet)
             {
-                return new SettleResult(true, Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1), detail, platform.Foundation.TrafficSeq());
+                var lastSeq = platform.Foundation.TrafficSeq();
+                platform.Foundation.RecordSettle(new SettleNote(DateTimeOffset.UtcNow, lastSeq, true));
+                return new SettleResult(true, Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1), detail, lastSeq);
             }
 
             await Task.Delay(50, cancellationToken).ConfigureAwait(false);

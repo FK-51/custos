@@ -1,0 +1,7 @@
+# 決定性の等級を測るシナリオ（段階2。テスト用ビルドで、乱数の種と時計を固定して数回回す）
+version: 1
+name: determinism
+steps:
+  - include: { file: two-players-start.yaml }
+  - bot: { users: [alice, bob], policy: random, seed: 7, until: end, timeout_ms: 120000 }
+  - settle: { quiet_ms: 500 }

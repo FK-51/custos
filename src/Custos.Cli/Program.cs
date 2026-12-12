@@ -8,7 +8,7 @@ var flags = new HashSet<string>(StringComparer.Ordinal)
 {
     "json", "rebuild", "overwrite", "egress", "all", "raw", "help", "sign", "all-breakage", "keep", "no-build", "strict", "dry-run",
     "no-reset", "no-register", "register", "allow-used", "phases", "share", "stage1", "withdraw",
-    "effective", "no-ai", "no-up", "keep-up", "pending", "onboarding", "observation", "no-baseline", "check",
+    "effective", "no-ai", "no-up", "keep-up", "pending", "onboarding", "observation", "no-baseline", "check", "quick", "from-scratch",
 };
 var commands = CommandTable.Build();
 if (args.Length == 0 || args[0] is "help" or "--help" or "-h")

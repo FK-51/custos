@@ -109,6 +109,44 @@ cd ~/work
 
 - 仲裁役（`agents.yaml` の `arbiter`）：検証役の「誤り」の指摘を、記録とルールで確かめる。感度の測定（`verifier measure`）では、指摘が校正用バグの誤りを指しているかを判定し、抜き取り（`sample`）では、指摘が記録で裏付けられるかを判定する（設計書 第21.2節、第21.5節）。ツールは渡さない。
 
+## ドライバを書かせる（適合キット）
+
+ドライバ（`drivers/<名前>/`）は、アプリと話す部品と、基盤の生の記録から事実を作る部品である。判定はしない（境界は `docs/architecture.md`、契約は `kit/spec/driver-contract.md`）。
+新しいドライバは、アダプタ作成役（AI）に書かせ、適合キット（`custos adapter verify`）で判定してから取り込む。
+
+1. **題材を用意する**（題材作成役 `kit_author`、または人間）。書き方は `kit/spec/subject.md` と `kit/spec/truth-log.md`。
+   - 見える題材は `kit/visible/<ドライバ>/<題材>/`、隠しの題材は非公開のリポジトリ（環境変数 `CUSTOS_KIT_HIDDEN` で指す）の `<ドライバ>/<題材>/`。フレームワークのリポジトリには隠しの題材を置かない。
+   - 穴なしの版、穴入りの版（`holes/*.patch`）、真実の記録、シナリオをそろえ、穴と判定器の対応は `kit.yaml` にだけ書く。題材は、プラットフォームの種類ごとに一度、人間が確認する。
+   - 穴の効き目は、いまのドライバ（あれば）で `custos adapter verify --driver <名前> --only sufficiency --quick` を回して確かめる。
+2. **作成役の割り当てと隔離を確かめる**。
+   ```sh
+   custos adapter roles                                   # kit/agents.yaml：adapter_author と kit_author は別のモデル（differ）
+   custos adapter sandbox-check --driver <名前> --role adapter_author --data-dir <dir>
+   custos adapter sandbox-check --driver <名前> --role kit_author --data-dir <dir>
+   ```
+   作成役のサンドボックスには、役の作業場所だけをマウントする（アダプタ作成役：契約と事実の文書、見える題材、ドライバの複製、見える題材での結果。題材作成役：文書と見本の題材だけ）。
+   隠しの題材、隠しの変異、キット、検証設定、ほかのアプリは見せず、指示のファイル（CLAUDE.md など）は写さない。出口はモデルの API だけ。
+3. **アダプタ作成役を起動する**。回ごとに、役がドライバを書き、フレームワークがそれを複製（git worktree）に入れてビルドし、見える題材だけでキットを回して、結果を次の回に渡す。
+   ```sh
+   custos adapter author --driver <名前> --agent config --rounds 5 [--from-scratch] --data-dir <dir>
+   ```
+   `--agent` を省くと代役（何も変えない。手順の確かめ用）。AI はモデルの API に作業場所を送るので、明示したときだけ動かす。Claude のログインは `CUSTOS_CLAUDE_CREDENTIALS`（既定 `~/.claude/.credentials.json`）か `CLAUDE_CODE_OAUTH_TOKEN`。
+4. **キットで判定する**（アダプタ作成役のサンドボックスの外で、人間かフレームワークが回す）。
+   ```sh
+   export CUSTOS_KIT_HIDDEN=<非公開のリポジトリ>
+   custos adapter verify --driver <名前> --set all --data-dir <dir>      # 試行は既定 100 回。作業中は --quick（3 回）
+   custos adapter mutants --driver <名前> --set all --data-dir <dir>     # 変異をすべて落とせるか（キットの検出力）
+   ```
+   七つの検査（観測、操作、制御、壊す確認、十分さ、隠しの題材、本番との一致）の合否と根拠を表で出し、記録（キット・題材・ドライバの版、`result_hash`）を `<dir>/kit/records/` に残す。
+   見える題材だけ合格して隠しの題材で落ちるドライバは不合格。宣言していない能力の穴は対象から外し、外したことを書く。
+5. **取り込む**。
+   ```sh
+   custos adapter accept --driver <名前> --data-dir <dir>
+   ```
+   いまのドライバとキットの版で、`--set all`・試行 100 回以上・全検査・手元の変更なしの合格の記録があるときだけ、`kit/accepted/<名前>.json` に取り込みの記録を残す。
+6. **本番アプリでの常時の自己検査**：毎回の実行の後に `custos adapter coverage` で、ドライバが事実にできた割合（件数とバイト数）、読めなかったもの、読めなかった状態のキー、
+   完了待ちの直後の出来事を見る。しきい値（既定 90%）を下回ると、結果に印を付け、`custos maturity` に出す（アプリの不具合とは別の「アダプタの範囲」の指摘）。
+
 ## 結果
 
 - `var/results/runs/<番号>-<種類>/`：判定の結果と証拠。`manifest.json` と `ledger.jsonl` のハッシュの連鎖で改ざんを検査する（`custos results verify`）。

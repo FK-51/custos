@@ -43,6 +43,15 @@
 | 操作 | `OpenAsync`、`SendAsync`、`CloseAsync` | 利用者（`DriverUser`：名前と、正直な利用者か攻撃者か）として。`SendAsync` の `DriverInput.Raw` は壊れた形をそのまま送る |
 | 観測 | `Facts(since)`、`ReadState` | 通し番号が since より後の事実。呼ばれた時点までの生の記録を事実にしてから返す。`ReadState` は通信の中の状態だけ |
 | 制御 | `SettleAsync`、`ResetAsync`、`ClockAsync`、`SeedAsync`、`FaultAsync` | 結果は `ControlFact` で返す |
+| 操作（続き） | `SendConcurrentAsync`、`RememberAsync`、`PlayBotAsync`、`MalformedInputs` | 同時の送信、利用者の側に値を覚えさせる、相手役のボット、壊れた形の入力の一覧（`ops.raw`） |
+| 観測（続き） | `Activity()` | 生の記録から見た通信の動き（最後の動きの時刻と、答えの返っていない要求の数。生存確認と長いポーリングは数えない）。共通コアの完了待ちが使う |
+| 制御（続き） | `InAppPartAsync`、`FaultsAsync`、`ClearFaultsAsync`、`CompileFaultRules`、`RunLoadAsync` | アプリの中の部品の宣言、異常の一覧と片付け、プロトコルの言葉で書いた異常の規則を基盤のプロキシの形（正規表現と分割）に直す、負荷 |
+
+`DriverDeployment`（基盤に渡すもの）：利用者として話す部品の作り方（`UserAgentProject`、`UserAgentDockerfile`）、アプリの中の部品の置き場所（`InAppPart`）、
+プロトコルの経路（`ProtocolPaths`）、利用者側から塞ぐ経路（`BlockedPaths`）、接続の方式（`Transports`）、アプリの中の部品の口（`InAppEndpoints`。
+本番との一致の検査で、本番用ビルドが答えないことを確かめる）。`DriverAgentHints` は、AI の役への指示に入れるプロトコルの断片。
+
+事実の中身（`payload`）は、正規化した UTF-8 が 1MiB を超えるか、入れ子が 64 段を超えると事実に入れず、大きさとハッシュだけを持つ（`facts.md` 第3節）。
 
 ### 能力の名前
 
@@ -84,6 +93,8 @@
 | 十分さ | 穴入りの題材と穴なしの題材 | 判定器が穴を見つけるのに要る事実を出していない |
 | 隠しの題材 | 作成役に見せない題材 | 見える題材だけに合わせたドライバ |
 | 本番との一致 | 本番用ビルドとテスト用ビルドの真実の記録 | アプリの中の部品が、アプリの振る舞いを変える |
+
+各検査の合格の基準と回数は `docs/adapter-kit-report.md`、題材の書き方は `subject.md`、真実の記録の形は `truth-log.md`。
 
 キットのコード、題材、変異の一覧は、ドライバを書く人が書き換えられない場所にある。アダプタ作成役が受け取れるのは、
 見える題材での結果（`custos adapter verify --set visible`）だけである。

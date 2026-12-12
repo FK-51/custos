@@ -61,6 +61,9 @@ public sealed class WebSocketIODriver : IDriver
     /// <summary>利用者として話す部品（custos-client。client と attacker のコンテナ）のプロジェクト（フレームワークのリポジトリからの相対）。</summary>
     public const string UserAgentProject = "drivers/web-socketio/src/Custos.Drivers.WebSocketIO.Client/Custos.Drivers.WebSocketIO.Client.csproj";
 
+    /// <summary>テスト用ビルドに入れるアプリの中の部品（テスト用API）の置き場所（フレームワークのリポジトリからの相対）。</summary>
+    public const string InAppPartDir = "drivers/web-socketio/testapi";
+
     /// <summary>能力の宣言。テスト用API があるときだけ、時計・乱数・異常を宣言する。</summary>
     public static DriverDeclaration Declare(DriverSettings settings)
     {
@@ -93,7 +96,7 @@ public sealed class WebSocketIODriver : IDriver
             new DriverDeployment(
                 UserAgentProject,
                 "deploy/client.Dockerfile",
-                "drivers/web-socketio/testapi",
+                InAppPartDir,
                 [settings.ProtocolPath],
                 ["/__verify/"],
                 ["polling", "websocket", "upgrade"],

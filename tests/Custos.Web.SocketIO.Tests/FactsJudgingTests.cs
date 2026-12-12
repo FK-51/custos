@@ -227,6 +227,18 @@ public sealed class FactsJudgingTests
 
         public int InjectedCount(string rule, long sinceSeq) => 0;
 
+        public bool ForwardedToApp(string text, long sinceSeq) => false;
+
+        public IReadOnlyList<TrafficRecordInfo> TrafficIndex(long sinceSeq) => [];
+
+        public void RecordSettle(SettleNote note)
+        {
+        }
+
+        public IReadOnlyList<SettleNote> Settles() => [];
+
+        public Task<(int Status, string Body)> RequestAppAsync(int port, string method, string path, string? body, CancellationToken cancellationToken) => throw new InvalidOperationException("アプリはない");
+
         public Task<Custos.Core.Adapters.SnapshotInfo> SnapshotSaveAsync(string name, bool overwrite, CancellationToken cancellationToken) => throw new InvalidOperationException("スナップショットはない");
 
         public Task DropConnectionsAsync() => Task.CompletedTask;

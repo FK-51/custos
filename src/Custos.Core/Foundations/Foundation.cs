@@ -140,6 +140,27 @@ public interface IFoundation
     /// <summary>校正用ビルド（配備できないビルド）のイメージを消す。消した数を返す。</summary>
     Task<int> RemoveCalibrationBuildsAsync(CancellationToken cancellationToken);
 
+    /// <summary>管理側から、アプリのコンテナの port に HTTP の要求を送る（適合キットの題材の制御の口）。返り値は状態と本文。</summary>
+    Task<(int Status, string Body)> RequestAppAsync(int port, string method, string path, string? body, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// 生の通信の記録の目録（sinceSeq より後。中身のある記録だけ：要求、応答、WebSocket の枠）。アダプタの常時の自己検査（custos adapter coverage）が、
+    /// ドライバが事実にできた割合を数えるのに使う。
+    /// </summary>
+    IReadOnlyList<TrafficRecordInfo> TrafficIndex(long sinceSeq);
+
+    /// <summary>完了待ちが返ったことを残す（アダプタの常時の自己検査：返った直後に生の記録に出来事が出た回数を数える）。</summary>
+    void RecordSettle(SettleNote note);
+
+    /// <summary>残した完了待ち（このセッションのもの）。</summary>
+    IReadOnlyList<SettleNote> Settles();
+
+    /// <summary>
+    /// 生の通信の記録で、sinceSeq より後に、利用者の側からアプリへ転送した本文（HTTP の要求の本文か、WebSocket のメッセージ）に text が含まれるか
+    /// （適合キットの操作の正しさ：ドライバが壊れた形を本当に送ったか）。
+    /// </summary>
+    bool ForwardedToApp(string text, long sinceSeq);
+
     /// <summary>基盤が注入した異常（規則の名前）が、生の通信の記録で sinceSeq より後に何回当たったか。</summary>
     int InjectedCount(string rule, long sinceSeq);
 
@@ -211,8 +232,20 @@ public sealed record ManagementCall(long Seq, string Port, string Method, string
 /// <summary>資源の制限の読み取り（<see cref="IPerformanceHost.ReadProfileAsync"/>）。</summary>
 public sealed record ProfileReadings(string Cgroup, string Tc);
 
-/// <summary>検証環境の起動の指定。Build はビルドの種類（test：テスト用ビルド）、AppSource はアプリの複製の場所（null なら対象アプリのリポジトリ）。</summary>
-public sealed record FoundationUp(string Build, bool Egress, string? AppSource = null);
+/// <summary>
+/// 検証環境の起動の指定。Build はビルドの種類（test：テスト用ビルド）、AppSource はアプリの複製の場所（null なら対象アプリのリポジトリ）、
+/// Kit は適合キットの題材を動かすときだけの設定（真実の記録の置き場所、題材の制御の口、題材に渡す環境変数）。
+/// </summary>
+/// <summary>生の通信の記録の1件の目録。Kind は記録の種類（Web は http_request、http_response、ws_message）、Bytes は中身のバイト数。</summary>
+public sealed record TrafficRecordInfo(long Seq, DateTimeOffset At, string Kind, long Bytes);
+
+/// <summary>完了待ちが返ったときの記録。LastRawSeq は返ったときの生の通信の記録の通し番号。</summary>
+public sealed record SettleNote(DateTimeOffset At, long LastRawSeq, bool Settled);
+
+public sealed record FoundationUp(string Build, bool Egress, string? AppSource = null, KitSubjectMount? Kit = null);
+
+/// <summary>適合キットの題材を動かすときの設定（kit/spec/truth-log.md）。TruthDir は管理側の置き場所で、アプリのコンテナにだけマウントする。</summary>
+public sealed record KitSubjectMount(string TruthDir, int ControlPort, IReadOnlyDictionary<string, string> Environment);
 
 /// <summary>基盤で動かしたコマンドの結果。</summary>
 public sealed record IsolatedResult(bool Succeeded, string StandardOutput, string StandardError);

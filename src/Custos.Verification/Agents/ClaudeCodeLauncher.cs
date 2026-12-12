@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
+using Custos.Core.Config;
 using Custos.Core.Foundations;
 using Custos.Core.Util;
 
@@ -39,6 +40,12 @@ public sealed class ClaudeCodeLauncher : SandboxAgentLauncher
     /// <summary>作る。</summary>
     public ClaudeCodeLauncher(IPlatform platform)
         : base(platform)
+    {
+    }
+
+    /// <summary>作る（検証環境の外のサンドボックス）。</summary>
+    public ClaudeCodeLauncher(IAgentSandbox sandbox, AgentsConfig? agents)
+        : base(sandbox, agents)
     {
     }
 
@@ -95,7 +102,7 @@ public sealed class ClaudeCodeLauncher : SandboxAgentLauncher
             secrets["ANTHROPIC_API_KEY"] = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY");
         }
 
-        return Command(auth, request.Model, request.SystemPrompt, ToolNames(request.Tools), Platform.Config.Agents?.MaxBudgetUsdPerRun, request.JsonSchema, execUser);
+        return Command(auth, request.Model, request.SystemPrompt, ToolNames(request.Tools), Agents?.MaxBudgetUsdPerRun, request.JsonSchema, execUser);
     }
 
     /// <inheritdoc />

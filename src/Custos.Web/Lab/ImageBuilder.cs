@@ -24,13 +24,20 @@ public sealed class ImageBuilder
     private readonly DockerCli _docker;
     private readonly Action<string> _log;
     private readonly IReadOnlyDictionary<string, (string Project, string Base)> _agents;
+    private readonly string? _inAppPart;
+    private readonly bool _inAppPartInProduction;
 
-    /// <summary>作る。userAgentProjects は、ドライバの利用者として話す部品の名前からプロジェクトの場所（フレームワークのリポジトリからの相対）。</summary>
-    public ImageBuilder(Workspace workspace, DockerCli docker, Action<string> log, IReadOnlyDictionary<string, string>? userAgentProjects = null)
+    /// <summary>
+    /// 作る。userAgentProjects は、ドライバの利用者として話す部品の名前からプロジェクトの場所（フレームワークのリポジトリからの相対）、
+    /// inAppPart は、テスト用ビルドに入れるアプリの中の部品の置き場所（ドライバの DriverDeployment.InAppPart。フレームワークのリポジトリからの相対か、絶対パス）。
+    /// </summary>
+    public ImageBuilder(Workspace workspace, DockerCli docker, Action<string> log, IReadOnlyDictionary<string, string>? userAgentProjects = null, string? inAppPart = null, bool inAppPartInProduction = false)
     {
         _workspace = workspace;
         _docker = docker;
         _log = log;
+        _inAppPart = inAppPart;
+        _inAppPartInProduction = inAppPartInProduction;
         var agents = new Dictionary<string, (string Project, string Base)>(FoundationAgents, StringComparer.Ordinal);
         foreach (var (name, project) in userAgentProjects ?? new Dictionary<string, string>(StringComparer.Ordinal))
         {
@@ -49,13 +56,16 @@ public sealed class ImageBuilder
     }
 
     /// <summary>部品のイメージを作る（内容が変わっていなければ作り直さない）。返り値は部品の名前からイメージの名前。</summary>
-    public async Task<IReadOnlyDictionary<string, string>> BuildAgentsAsync(CancellationToken cancellationToken)
+    public async Task<IReadOnlyDictionary<string, string>> BuildAgentsAsync(CancellationToken cancellationToken) => await BuildAgentsAsync(null, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>部品のイメージを作る（only があれば、その名前の部品だけ。適合キットの作成役のサンドボックスは proxy だけを使う）。</summary>
+    public async Task<IReadOnlyDictionary<string, string>> BuildAgentsAsync(IReadOnlyCollection<string>? only, CancellationToken cancellationToken)
     {
         var arch = await _docker.ArchitectureAsync(cancellationToken).ConfigureAwait(false);
         var rid = arch == "arm64" ? "linux-arm64" : "linux-x64";
         var bases = BaseImages();
         var images = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (name, (project, baseKey)) in _agents)
+        foreach (var (name, (project, baseKey)) in _agents.Where(a => only == null || only.Contains(a.Key)))
         {
             var context = Path.Combine(_workspace.BuildDir, name);
             var publish = Path.Combine(context, "publish");
@@ -206,8 +216,9 @@ public sealed class ImageBuilder
         _log($"対象アプリのイメージを作っています：{tag}（{context}）");
         string[] labels = calibration ? ["--label", "custos.kind=calibration", "--label", "custos.deployable=false"] : ["--label", "custos.kind=production"];
         await _docker.RunCheckedAsync(["build", "-t", tag, "-f", Path.Combine(context, app.Dockerfile), .. labels, context], "対象アプリのイメージの作成", TimeSpan.FromMinutes(40), cancellationToken).ConfigureAwait(false);
-        if (kind == "test")
+        if (kind == "test" || (_inAppPartInProduction && !calibration))
         {
+            // 適合キットの変異 M16 では、本番用ビルドにもアプリの中の部品が残る（本番との一致の検査で落ちるべき誤り）
             tag = await BuildTestBuildAsync(config, tag, cancellationToken).ConfigureAwait(false);
         }
 
@@ -235,7 +246,8 @@ public sealed class ImageBuilder
         }
 
         Directory.CreateDirectory(context);
-        CopyDirectory(Path.Combine(_workspace.FrameworkRepo, "drivers", "web-socketio", "testapi"), Path.Combine(context, "testapi"), skip: "node_modules");
+        var inAppPart = _inAppPart ?? throw new CustosException("ドライバが、テスト用ビルドに入れるアプリの中の部品（InAppPart）を渡していません");
+        CopyDirectory(Path.GetFullPath(inAppPart, _workspace.FrameworkRepo), Path.Combine(context, "testapi"), skip: "node_modules");
         CopyDirectory(Path.GetDirectoryName(dockerfilePath) ?? _workspace.VerifyRepo, Path.Combine(context, "app"), skip: null);
         var tag = productionTag + "-test";
         _log($"テスト用ビルドを作っています：{tag}");

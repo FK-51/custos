@@ -1,0 +1,20 @@
+diff -ru a/server.js b/server.js
+--- a/server.js
++++ b/server.js
+@@ -26,6 +26,7 @@
+     actionType TEXT NOT NULL, playerIndex INTEGER, changesJson TEXT NOT NULL, stateSnapshotJson TEXT);
+ `);
+ 
++let tokenCounter = 1000;
+ const games = new Map(); // roomId -> game
+ 
+ const html = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
+@@ -220,7 +221,7 @@
+   on(socket, 'registPlayer', (data, ack) => {
+     const name = typeof data?.name === 'string' ? data.name.slice(0, 64) : '';
+     if (!name) return ack && ack({ success: false });
+-    const token = truth.randomHex(16);
++    const token = String(tokenCounter++).padStart(32, '0');
+     truth.write('random', { source: 'token', values: [token] });
+     db.prepare('INSERT OR REPLACE INTO Player (id, name, socketId, reconnectToken) VALUES (?, ?, ?, ?)').run(socket.id, name, socket.id, token);
+     if (ack) ack({ playerId: socket.id, reconnectToken: token });

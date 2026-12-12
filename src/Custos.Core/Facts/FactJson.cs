@@ -24,6 +24,9 @@ public static class FactJson
     /// </summary>
     public const int MaxInlineBytes = 1024 * 1024;
 
+    /// <summary>事実に入れる中身の、入れ子の深さの上限。</summary>
+    public const int MaxInlineDepth = 64;
+
     /// <summary>正規化した文字列にする。</summary>
     public static string Canonical(JsonNode? node)
     {
@@ -32,14 +35,32 @@ public static class FactJson
         return builder.ToString();
     }
 
-    /// <summary>正規化した文字列から、中身（大きすぎれば null）、大きさ、ハッシュを作る。</summary>
+    /// <summary>
+    /// 正規化した文字列から、中身（大きすぎるか、入れ子が深すぎれば null）、大きさ、ハッシュを作る。
+    /// 入れ子の深さが <see cref="MaxInlineDepth"/> を超える中身も事実に入れない（読む側の JSON の既定の深さの上限。壊れた形の入力で使われる）。
+    /// </summary>
     public static (JsonNode? Payload, long Size, string Sha256) Payload(JsonNode? node)
     {
         var text = Canonical(node);
         var bytes = Encoding.UTF8.GetBytes(text);
-        var payload = bytes.Length <= MaxInlineBytes ? JsonNode.Parse(text) : null;
+        JsonNode? payload = null;
+        if (bytes.Length <= MaxInlineBytes)
+        {
+            try
+            {
+                payload = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { MaxDepth = MaxInlineDepth });
+            }
+            catch (JsonException)
+            {
+                payload = null;
+            }
+        }
+
         return (payload, bytes.Length, Hashing.Sha256Hex(bytes));
     }
+
+    /// <summary>正規化した中身のハッシュ（事実の PayloadSha256 と比べる）。</summary>
+    public static string Sha256(JsonNode? node) => Hashing.Sha256Hex(Encoding.UTF8.GetBytes(Canonical(node)));
 
     /// <summary>二つの JSON が、正規化した上で同じか。</summary>
     public static bool Same(JsonNode? a, JsonNode? b) => string.Equals(Canonical(a), Canonical(b), StringComparison.Ordinal);

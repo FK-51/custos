@@ -71,7 +71,8 @@ public sealed record Workspace(string VerifyRepo, string DataDir, string AppRepo
         return workspace;
     }
 
-    private static string FindFrameworkRepo()
+    /// <summary>このプログラムの置き場所から、フレームワークのリポジトリ（Custos.slnx のあるディレクトリ）を探す。</summary>
+    public static string FindFrameworkRepo()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null)

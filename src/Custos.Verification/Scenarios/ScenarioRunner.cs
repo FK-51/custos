@@ -412,6 +412,13 @@ public sealed class ScenarioRunner
                     return (true, "プロキシの規則を変えました", null);
                 }
 
+            case "app_fault":
+                {
+                    // アプリの中の異常（テスト用API の faults）を切り替える（ドライバの control.faults）
+                    var result = await _platform.Driver.FaultAsync(Str(args, "name"), args["enabled"]?.GetValue<bool>() != false, args["sticky"]?.GetValue<bool>() == true, cancellationToken).ConfigureAwait(false);
+                    return (result.Ok, result.Detail ?? string.Empty, result.Data?.DeepClone());
+                }
+
             case "restart_app":
                 {
                     await _platform.Foundation.RestartAppAsync(cancellationToken).ConfigureAwait(false);

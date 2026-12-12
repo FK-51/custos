@@ -1,0 +1,10 @@
+# 画面を変える操作（C-2）：名前を入れて部屋を作り、部屋のIDを表示させる
+version: 1
+name: screen-change
+steps:
+  - browser_fill: { page: "{page}", selector: "#name", value: "shot-{run}" }
+  - browser_click: { page: "{page}", selector: ".create-btn" }
+  - browser_wait: { page: "{page}", selector: "#room-id-display:not(:empty)", timeout_ms: 20000 }
+  - browser_click: { page: "{page}", selector: ".show-rooms-btn" }
+  - browser_wait: { page: "{page}", selector: ".room-row", timeout_ms: 20000 }
+  - sleep: { ms: 800 }

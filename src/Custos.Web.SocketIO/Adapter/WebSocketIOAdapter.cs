@@ -106,6 +106,14 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter, IPlatform
         }
     }
 
+    /// <summary>
+    /// テスト用ビルドに入れるアプリの中の部品の置き場所を差し替える（適合キットの変異 M17 だけが使う。環境変数 CUSTOS_KIT_IN_APP_PART）。
+    /// </summary>
+    internal static string? InAppPart => System.Environment.GetEnvironmentVariable("CUSTOS_KIT_IN_APP_PART") is { Length: > 0 } path ? path : null;
+
+    /// <summary>本番用ビルドにもアプリの中の部品を入れる（適合キットの変異 M16 だけが使う。環境変数 CUSTOS_KIT_IN_APP_PART_IN_PRODUCTION=1）。</summary>
+    internal static bool InAppPartInProduction => System.Environment.GetEnvironmentVariable("CUSTOS_KIT_IN_APP_PART_IN_PRODUCTION") == "1";
+
     /// <summary>検証環境（初めて使うときに作る）。作り替えの間だけ、Lab から基盤とドライバ（IPlatform）を引けるようにする。</summary>
     internal Lab.Lab Lab
     {
@@ -115,7 +123,7 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter, IPlatform
             {
                 // 利用者として話す部品（client）の作り方は、ドライバの宣言から渡す（基盤はドライバの中身を知らない）
                 var userAgents = new Dictionary<string, string>(StringComparer.Ordinal) { ["client"] = WebSocketIODriver.UserAgentProject };
-                _lab = new Lab.Lab(Workspace, Config, new DockerCli(Workspace.DockerConfigDir, _dockerHost ?? DefaultDockerHost()), Log, userAgents);
+                _lab = new Lab.Lab(Workspace, Config, new DockerCli(Workspace.DockerConfigDir, _dockerHost ?? DefaultDockerHost()), Log, userAgents, InAppPart ?? WebSocketIODriver.InAppPartDir, InAppPartInProduction);
                 LabPlatforms.Register(_lab, this);
             }
 

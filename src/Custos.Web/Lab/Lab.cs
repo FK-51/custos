@@ -19,7 +19,8 @@ public sealed record UpOptions(
     string? Profile,
     bool Rebuild,
     bool Egress,
-    string? AppRepoOverride = null);
+    string? AppRepoOverride = null,
+    KitMount? Kit = null);
 
 /// <summary>
 /// 検証環境（ローカル検証、設計書 第16.2節）。起動、片付け、健康確認、スナップショット、リセット、完了待ち、部品との接続を持つ。
@@ -33,6 +34,12 @@ public sealed class Lab : IAsyncDisposable
 
     /// <summary>ドライバの利用者として話す部品（client、attacker のコンテナ）の作り方：名前からプロジェクトの場所（ドライバの DriverDeployment）。</summary>
     private readonly IReadOnlyDictionary<string, string> _userAgentProjects;
+
+    /// <summary>テスト用ビルドに入れるアプリの中の部品の置き場所（ドライバの DriverDeployment.InAppPart）。</summary>
+    private readonly string? _inAppPart;
+
+    /// <summary>本番用ビルドにもアプリの中の部品を入れるか（適合キットの変異 M16 だけ）。</summary>
+    private readonly bool _inAppPartInProduction;
     private readonly Dictionary<string, AgentSession> _sessions = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _sessionLock = new(1, 1);
 
@@ -40,8 +47,10 @@ public sealed class Lab : IAsyncDisposable
     private LabState? _state;
 
     /// <summary>作る。</summary>
-    public Lab(Workspace workspace, ConfigSet config, DockerCli docker, Action<string> log, IReadOnlyDictionary<string, string>? userAgentProjects = null)
+    public Lab(Workspace workspace, ConfigSet config, DockerCli docker, Action<string> log, IReadOnlyDictionary<string, string>? userAgentProjects = null, string? inAppPart = null, bool inAppPartInProduction = false)
     {
+        _inAppPart = inAppPart;
+        _inAppPartInProduction = inAppPartInProduction;
         _workspace = workspace;
         _config = config;
         _docker = docker;
@@ -97,7 +106,7 @@ public sealed class Lab : IAsyncDisposable
             await DownAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        var builder = new ImageBuilder(_workspace, _docker, _log, _userAgentProjects);
+        var builder = new ImageBuilder(_workspace, _docker, _log, _userAgentProjects, _inAppPart, _inAppPartInProduction);
         var agents = await builder.BuildAgentsAsync(cancellationToken).ConfigureAwait(false);
         var sandbox = await builder.BuildSandboxAsync(AgentSelection.ConfiguredAgents(_config.Agents), cancellationToken).ConfigureAwait(false);
         await builder.BuildAnalyzerAsync(cancellationToken).ConfigureAwait(false);
@@ -120,7 +129,7 @@ public sealed class Lab : IAsyncDisposable
             throw new CustosException($"environment.yaml にないプロファイルです：{options.Profile}");
         }
 
-        var compose = ComposeWriter.Write(_config, _workspace, new ComposeOptions(sessionId, recordsDir, appImage, agents, sandbox, options.Breakage, profile, flagFile, options.Egress, options.Egress ? agents["proxy"] : null));
+        var compose = ComposeWriter.Write(_config, _workspace, new ComposeOptions(sessionId, recordsDir, appImage, agents, sandbox, options.Breakage, profile, flagFile, options.Egress, options.Egress ? agents["proxy"] : null, options.Kit));
         var composeDir = Path.Combine(_workspace.ComposeDir, Project);
         Directory.CreateDirectory(composeDir);
         var composeFile = Path.Combine(composeDir, "compose.yaml");

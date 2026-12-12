@@ -1,0 +1,7 @@
+# 代役の探索（段階3。AI を使わない）：台帳の対象のイベント（{target}）を送る
+version: 1
+name: explore-event
+steps:
+  - include: { file: two-players-start.yaml }
+  - emit: { user: alice, event: "{target}", args: [{ roomId: "{room}", choice: 1 }] }
+  - settle: { quiet_ms: 300 }

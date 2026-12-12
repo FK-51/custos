@@ -17,7 +17,14 @@ public sealed record ComposeOptions(
     ResourceProfile? Profile,
     string? SecretFlagFile,
     bool Egress,
-    string? EgressImage);
+    string? EgressImage,
+    KitMount? Kit = null);
+
+/// <summary>
+/// 適合キットの題材を動かすときだけの設定（kit/spec/truth-log.md）。TruthDir は真実の記録を書く管理側の置き場所（アプリのコンテナにだけマウントする）、
+/// ControlPort は題材の制御の口、Environment は題材に渡す環境変数（KIT_SEED など）。
+/// </summary>
+public sealed record KitMount(string TruthDir, int ControlPort, IReadOnlyDictionary<string, string> Environment);
 
 /// <summary>
 /// environment.yaml（ノード構成）から compose のファイルを作る（設計書 第13.2節、第16.2節、段階0の指示書 付録B）。
@@ -95,10 +102,22 @@ public static class ComposeWriter
             y.AppendLine(CultureInfo.InvariantCulture, $"    command: {List(app.Command)}");
         }
 
-        if (app.Environment.Count > 0)
+        var appEnvironment = new SortedDictionary<string, string>(app.Environment.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal), StringComparer.Ordinal);
+        if (options.Kit is { } kit)
+        {
+            // 適合キットの題材：真実の記録の置き場所と、制御の口（利用者側のコンテナには渡さない）
+            appEnvironment["KIT_TRUTH_PATH"] = "/kit-truth/truth.jsonl";
+            appEnvironment["KIT_CONTROL_PORT"] = kit.ControlPort.ToString(CultureInfo.InvariantCulture);
+            foreach (var pair in kit.Environment)
+            {
+                appEnvironment[pair.Key] = pair.Value;
+            }
+        }
+
+        if (appEnvironment.Count > 0)
         {
             y.AppendLine("    environment:");
-            foreach (var pair in app.Environment.OrderBy(p => p.Key, StringComparer.Ordinal))
+            foreach (var pair in appEnvironment)
             {
                 y.AppendLine(CultureInfo.InvariantCulture, $"      {Q(pair.Key)}: {Q(pair.Value)}");
             }
@@ -108,6 +127,10 @@ public static class ComposeWriter
         y.AppendLine("      appnet: {}");
         y.AppendLine("    volumes:");
         y.AppendLine(CultureInfo.InvariantCulture, $"      - {Q("appdata:" + app.DataDir)}");
+        if (options.Kit is { } truthMount)
+        {
+            y.AppendLine(CultureInfo.InvariantCulture, $"      - {Q(truthMount.TruthDir + ":/kit-truth")}");
+        }
         if (options.SecretFlagFile != null && config.Security?.SecretFile is { } secretPath)
         {
             y.AppendLine(CultureInfo.InvariantCulture, $"      - {Q($"{options.SecretFlagFile}:{secretPath}:ro")}");

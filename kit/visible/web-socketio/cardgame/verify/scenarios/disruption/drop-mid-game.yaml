@@ -1,0 +1,8 @@
+# 対局の途中で、プロキシにすべての接続を切らせる
+version: 1
+name: drop-mid-game
+description: 対局の途中で接続がすべて切れる
+steps:
+  - include: { file: two-players-start.yaml }
+  - drop_connections: {}
+  - settle: { quiet_ms: 500 }

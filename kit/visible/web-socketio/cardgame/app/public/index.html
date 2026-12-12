@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>Card game</title></head>
+<body>
+  <main id="lobby">
+    <input id="name" placeholder="おなまえは？">
+    <input id="roomNameInput" placeholder="部屋の名前">
+    <button class="create-btn">部屋を作る</button>
+    <button class="show-rooms-btn">部屋の一覧</button>
+    <div id="rooms"></div>
+    <p>部屋のID：<span id="room-id-display"></span></p>
+  </main>
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io({ transports: ['polling', 'websocket'] });
+    const $ = (s) => document.querySelector(s);
+    function register(cb) {
+      socket.emit('registPlayer', { name: $('#name').value || 'guest' }, (r) => cb(r));
+    }
+    $('.create-btn').addEventListener('click', () => register(() => {
+      socket.emit('createRoom', { roomName: $('#roomNameInput').value }, (r) => {
+        socket.emit('joinRoom', r.roomId, () => { $('#room-id-display').textContent = r.roomId; });
+      });
+    }));
+    $('.show-rooms-btn').addEventListener('click', () => {
+      socket.emit('showRooms', {}, (r) => {
+        const list = $('#rooms');
+        list.replaceChildren();
+        for (const x of r.rooms) {
+          const row = document.createElement('div');
+          row.className = 'room-row';
+          const button = document.createElement('button');
+          button.className = 'room-entry';
+          button.dataset.id = x.id;
+          button.textContent = x.name + ' | ' + x.players + ' / 2';
+          row.appendChild(button);
+          list.appendChild(row);
+        }
+      });
+    });
+  </script>
+</body>
+</html>

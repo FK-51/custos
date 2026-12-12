@@ -1,0 +1,15 @@
+# 判定器の陽性の確認（D-1）：不変条件ごとに、違反するデータを作る SQL（DB の複製に対して実行する）
+version: 1
+name: judge-positives
+steps:
+  - set:
+      invariant: log_sequence_contiguous
+      sql: >
+        INSERT INTO GameSession (id, roomId) VALUES ('d1-game', 'd1-room');
+        INSERT INTO GameLogAction (gameSessionId, sequenceNumber, actionType, changesJson) VALUES ('d1-game', 5, 'draw', '[]');
+  - set:
+      invariant: card_conservation
+      sql: >
+        INSERT INTO GameSession (id, roomId) VALUES ('d1-cons', 'd1-room');
+        INSERT INTO GameLogAction (gameSessionId, sequenceNumber, actionType, changesJson, stateSnapshotJson)
+        VALUES ('d1-cons', 0, 'initial_draw', '[]', '{"deck":[1],"hands":[[],[]],"played":[[],[]]}');

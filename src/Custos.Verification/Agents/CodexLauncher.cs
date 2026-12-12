@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
+using Custos.Core.Config;
 using Custos.Core.Foundations;
 
 namespace Custos.Verification.Agents;
@@ -27,6 +28,12 @@ public sealed class CodexLauncher : SandboxAgentLauncher
     /// <summary>作る。</summary>
     public CodexLauncher(IPlatform platform)
         : base(platform)
+    {
+    }
+
+    /// <summary>作る（検証環境の外のサンドボックス）。</summary>
+    public CodexLauncher(IAgentSandbox sandbox, AgentsConfig? agents)
+        : base(sandbox, agents)
     {
     }
 

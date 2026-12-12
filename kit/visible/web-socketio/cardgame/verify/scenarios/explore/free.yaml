@@ -1,0 +1,7 @@
+# 代役の探索（段階3。AI を使わない）：台帳の対象を決めない自由な探索
+version: 1
+name: explore-free
+steps:
+  - include: { file: two-players-start.yaml }
+  - bot: { users: [alice, bob], policy: random, seed: 9, max_moves: 3, timeout_ms: 60000 }
+  - settle: { quiet_ms: 300 }

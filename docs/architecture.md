@@ -44,15 +44,18 @@ compose のファイルは `environment.yaml` から生成し、`<data>/compose/
 | Custos.Registry | バグの登録簿（SQLite。機械判定の所見の登録を含む）、コミットの入口（分類、署名、チェックポイント、取り込み口、監査） | Custos.Core |
 | Custos.Protocol | ゲームエンジン向けプロトコルのメッセージの型（netstandard2.1）。いまは JSON-RPC の型を手で書いたもの。設計書 第14.7節で gRPC と `.proto` に変えたため、`.proto` から生成する形に置き換える予定（どこからも参照していない） | - |
 | Custos.Web.Wire | Web 群の基盤の生の記録（raw.jsonl）の型と読み書き、HTTP/1.1 と WebSocket の枠の読み書き（プロトコルは解釈しない） | - |
-| Custos.Web.SocketIO | 管理側のアダプタ（`app.yaml` の `adapter: web-socketio`）：Adapter（契約 `IPlatformAdapter` の実装 `WebSocketIOAdapter`）、Lab（compose の生成、起動、リセット、完了待ち、テスト用APIの呼び出し）、Records、State、Scenarios、Judges、Conformance（A〜F）、Probes（ファジング、局面の検査、隠し情報となりすまし、ボットの対局、静的解析）、Repro（再生、制限時間、切断・再起動、参照モデル）、Agents（レポートの機械チェック、探索役、修正役、ループ、隠しシナリオ、エージェントの起動（Claude Code、Codex CLI、Gemini CLI。共通の手順と指示のファイルを隠すこと））、Calibration（品質チェック、シード作成、校正、カナリア、検証役と仲裁役）、Performance、Determinism、Analysis | Core、Wire、Statistics、Registry |
+| Custos.Verification | 共通コア（アダプタ適合キットの作業指示書 第4.1節）：プロトコルを知らない判定と検査。Judges（段階1の判定器）、Probes（ファジング、局面の検査、隠し情報となりすまし、ボットの対局、静的解析）、Repro（再生、制限時間、切断・再起動、参照モデル）、Determinism、Scenarios（シナリオの実行器）、State、Conformance（適合テストの共通の項目 A、B、C、D-1、D-2、F。Web 群の項目は基盤から足す）、Agents（レポートの機械チェック、探索役、修正役、ループ、エージェントの起動）、Calibration、Performance、Onboarding（観測、設定作成役、宣言なしの検査）、PlatformControl（リセットと完了待ちの組み合わせ）、Kit（適合キット：題材、真実の記録、七つの検査、変異、作成役、常時の自己検査）。ドライバの契約（事実と制御）と基盤の契約だけを使う | Core、Statistics、Registry |
+| Custos.Web | Web 群の基盤（第4.1節の「プラットフォーム群の基盤」）：Lab（compose の生成、起動、イメージ、リセット）、Records（生の記録）、Docker、Agents（AI の役のサンドボックス、適合キットの作成役のサンドボックス）、Conformance（Web 群の項目 D-3、D-4、E-1〜E-5）、Performance（cgroup、/proc、tc）、Analysis、Drivers（ドライバに渡す口 `DriverContext`）。プロトコルは解釈しない | Core、Web.Wire、Verification |
+| Custos.Web.SocketIO | `app.yaml` の `adapter: web-socketio` の組み立て（`WebSocketIOAdapter`：基盤と web-socketio のドライバをつなぎ、`IPlatform` と段階ごとの面を返す） | Core、Web、Verification、Drivers.WebSocketIO |
 | Custos.Agent.Common | コンテナ内の部品の共通部分（JSON Lines の RPC、到達性の検査） | - |
-| Custos.Agent.Proxy | 記録用のプロキシ（custos-proxy）。生の記録（raw.jsonl）を残す。読み手がドライバの事実に移り終えるまでの間、Socket.IO を解いた記録（events.jsonl）も書く | Common、Web.Wire、Drivers.WebSocketIO.Wire（events.jsonl のためだけ） |
+| Custos.Agent.Proxy | 記録用のプロキシ（custos-proxy）。生の記録（raw.jsonl）だけを残す。プロトコルは読み解かない（メッセージ単位の異常の規則は、ドライバが正規表現と分割の形に直して渡す） | Common、Web.Wire |
 | Custos.Agent.Ops | DBの読み取り・スナップショット・差し替え（custos-ops） | Common、Microsoft.Data.Sqlite |
 | Custos.Agent.Browser | ブラウザ（custos-browser） | Common、Microsoft.Playwright |
 | Custos.Cli | コマンド `custos`。検証環境は契約（`IPlatformAdapter`）を通して動かし、アダプタは `AdapterCatalog` で選ぶ | Core、Statistics、Registry（アダプタの実装は `AdapterCatalog` だけが参照する） |
 | drivers/web-socketio | web-socketio のドライバ（アダプタ適合キットの作業指示書 第4.1節の「ドライバ」の層）：Custos.Drivers.WebSocketIO.Wire（Engine.IO v4、Socket.IO v5、JavaScript と同じ JSON の読み書き）、Custos.Drivers.WebSocketIO.Client（利用者として話すコンテナの部品 custos-client：スクリプトクライアント、相手役のボット、生のクライアント、負荷）、testapi（アプリの中の部品：Node 向けのテスト用API。テスト用ビルドに preload で組み込む） | Agent.Common、Web.Wire、SocketIOClient、@sinonjs/fake-timers |
 | adapters/reference-model | 参照モデルの実行器（runner.js。管理側のネットワークなしのコンテナで動かす） | - |
 | analyzers/image | 画像の解析の外部コンポーネント（Python。差分、崩れの検出。selfcheck で陽性と陰性を確かめる） | pillow、numpy（版を固定） |
+| kit | 適合キットの文書（spec：ドライバの契約、事実の形、真実の記録、題材の書き方）、見える題材（visible/web-socketio/cardgame）、見える変異（mutants/visible）、作成役の割り当て（agents.yaml）、取り込みの記録（accepted/）。隠しの題材と隠しの変異は、非公開のリポジトリ（`CUSTOS_KIT_HIDDEN`）に置く | - |
 | reference-app | 参照アプリ（既知のバグ6件入り）と、その検証用リポジトリ（verify/）。`custos selftest` で回帰テストに使う | socket.io、node:sqlite |
 | templates/web-socketio | 2つ目のアプリのひな形（`custos template init`） | - |
 | calibration/shared-corrections.json | プロジェクトをまたいで共有する、層ごとの校正の集計値 | - |
@@ -77,17 +80,12 @@ compose のファイルは `environment.yaml` から生成し、`<data>/compose/
 
 ## 5. データの形
 
-### 5.1 通信の記録（`<data>/records/<session>/events.jsonl`）
+### 5.1 通信の記録（`<data>/records/<session>/raw.jsonl`）と事実
 
-1行に1件。`kind` は `http`（HTTP の要求と応答の組）、`eio`（Engine.IO のパケット）、`ws`（WebSocket のフレーム）、`conn`（接続の開始と終了）。
-
-```json
-{"seq":12,"ts":"2026-11-25T06:12:01.123456Z","kind":"eio","conn":3,"client":"172.20.0.5","sid":"Ab12","transport":"websocket",
- "dir":"c2s","eio":"message","sio":"event","nsp":"/","event":"playerChoice","args":[{"roomId":"room-x","choice":3}],"ack":null,
- "attachments":0,"raw":"42[\"playerChoice\",{...}]"}
-```
-
-生の通信は `raw/<conn>-c2s.bin`、`raw/<conn>-s2c.bin` に残す（Socket.IO のパスの通信は全部、それ以外は要求と応答の頭だけ）。
+基盤（記録用のプロキシ）は、生の記録（`raw.jsonl`：接続の開始と終了、HTTP の要求と応答、WebSocket の枠。本文は base64）だけを残す。
+ドライバが生の記録を読み解いて事実（接続、送受信、状態、ログ、制御、読めなかったもの）にする。事実の形は `kit/spec/facts.md`。
+判定器は事実だけを読む（`custos record facts` で表示）。タスク3より前のセッションの `events.jsonl` は、作り替えの間だけ照合（`record facts --check`）に使う。
+管理側の呼び出し（テスト用API など）は `control.jsonl`、完了待ちが返ったときの記録は `settles.jsonl`（アダプタの常時の自己検査に使う）。
 
 ### 5.2 コンテナ内の部品との RPC（JSON Lines、標準入出力）
 
@@ -122,4 +120,5 @@ compose のファイルは `environment.yaml` から生成し、`<data>/compose/
 | 4 | seeds check、calibrate、canary、sample、maturity、release |
 | 5 | perf run、perf compare、perf capacity |
 | 6 | template init、reference check、selftest |
+| ドライバ | adapter verify、adapter mutants、adapter coverage、adapter roles、adapter sandbox-check、adapter author、adapter accept（適合キット。docs/usage.md の「ドライバを書かせる」） |
 

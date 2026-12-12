@@ -18,7 +18,7 @@ public sealed record Scenario(string Name, string? Description, IReadOnlyDiction
     [
         "connect", "emit", "emit_concurrent", "remember", "wait", "bot", "settle", "sleep", "expect", "disconnect", "reconnect",
         "raw_connect", "raw_send", "raw_close", "browser_open", "browser_fill", "browser_click", "browser_wait", "browser_read",
-        "browser_screenshot", "browser_eval", "set", "include", "reset", "snapshot", "fault", "clock", "restart_app", "drop_connections", "query", "assert", "whose_turn",
+        "browser_screenshot", "browser_eval", "set", "include", "reset", "snapshot", "fault", "app_fault", "clock", "restart_app", "drop_connections", "query", "assert", "whose_turn",
     ];
 
     /// <summary>YAML から読む。</summary>
