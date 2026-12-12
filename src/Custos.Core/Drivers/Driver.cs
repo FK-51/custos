@@ -63,6 +63,12 @@ public interface IDriver : IAsyncDisposable
     /// </summary>
     IReadOnlyList<StateFact> ReadState(CommunicationStateKey key, long fromRawSeq);
 
+    /// <summary>
+    /// 通信の動き：最後に動きのあった時刻（生存確認だけの送受信を除く）と、答えの返っていない要求の数（答えを待つのが普通の要求、
+    /// たとえば長いポーリングを除く）。共通コアの完了待ちが、基盤の DB の静けさと合わせて使う。
+    /// </summary>
+    DriverActivity Activity();
+
     /// <summary>通信と、アプリの中の非同期の処理が止まるまで待つ（control.settle）。</summary>
     Task<ControlFact> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken);
 
@@ -80,6 +86,15 @@ public interface IDriver : IAsyncDisposable
 
     /// <summary>アプリの中の異常を切り替える（control.faults）。宣言していなければ例外。sticky なら、リセットの後も有効にし直す。</summary>
     Task<ControlFact> FaultAsync(string name, bool enabled, bool sticky, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// アプリの中の異常の一覧（control.faults）。Hits は異常の箇所を通った回数（数えていなければ null）。残している異常（sticky）は、
+    /// リセットで消えた分を足した累計。宣言していなければ例外。
+    /// </summary>
+    Task<IReadOnlyList<DriverFault>> FaultsAsync(CancellationToken cancellationToken);
+
+    /// <summary>アプリの中の異常をすべて無効にし、残している異常を忘れる（control.faults）。宣言していなければ例外。</summary>
+    Task<ControlFact> ClearFaultsAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -178,6 +193,12 @@ public sealed record DriverDeployment(
 /// ConnectionId はアプリが接続に付ける識別子の呼び名（レポートの users に書かせる値。Socket.IO なら socket.id）。
 /// </summary>
 public sealed record DriverAgentHints(string ClientUsage, string ConnectionId);
+
+/// <summary>通信の動き（<see cref="IDriver.Activity"/>）。動きがまだなければ LastActivity は <see cref="DateTimeOffset.MinValue"/>。</summary>
+public sealed record DriverActivity(DateTimeOffset LastActivity, int OpenRequests);
+
+/// <summary>アプリの中の異常（<see cref="IDriver.FaultsAsync"/>）。Loaded は、定義を読み込めたか。</summary>
+public sealed record DriverFault(string Name, bool Enabled, bool Loaded, int? Hits);
 
 /// <summary>利用者（役）。Name は利用者の名前（シナリオの user）、Via はどの部品から話すか（honest：正直な利用者、attacker：攻撃者）。</summary>
 public sealed record DriverUser(string Name, string Via = DriverUser.Honest)

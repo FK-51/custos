@@ -124,7 +124,7 @@ public sealed class PhaseProber
 
     private async Task<(Dictionary<string, JsonNode?> Variables, Dictionary<string, string> Actors)> PrepareAsync(string setupPath, CancellationToken cancellationToken)
     {
-        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var runner = new ScenarioRunner(_platform, _run, _log);
         var result = await runner.RunAsync(Scenario.Load(setupPath), cancellationToken).ConfigureAwait(false);
         if (!result.Ok)
@@ -132,7 +132,7 @@ public sealed class PhaseProber
             throw new CustosException($"局面の準備のシナリオが失敗しました（{Path.GetFileName(setupPath)}）：{result.Error}");
         }
 
-        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+        await _platform.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         var actors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (runner.Variables.TryGetValue("actors", out var node) && node is JsonObject map)
         {
@@ -171,11 +171,11 @@ public sealed class PhaseProber
             return new PhaseProbeCase(phase, eventName, actor, user, false, "send_failed:" + e.Message, [], []);
         }
 
-        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        await _platform.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
         var health = await new AppHealthJudge().JudgeAsync(new JudgeContext(_platform, _run, baseline), cancellationToken).ConfigureAwait(false);
         if (health.Findings.Any(f => f.Category == "server_down"))
         {
-            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             return new PhaseProbeCase(phase, eventName, actor, user, false, "crashed", [], []);
         }
 
@@ -305,7 +305,7 @@ public sealed class PhaseProber
             var before = await SnapshotAsync(cancellationToken).ConfigureAwait(false);
             var cursor = Send.Cursor(_platform.Driver);
             await Send.EventAsync(_platform.Driver, chooser, replyEvent, new JsonArray(reply), cancellationToken).ConfigureAwait(false);
-            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await _platform.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             var after = await SnapshotAsync(cancellationToken).ConfigureAwait(false);
             var changes = Diff(before, after);
             var broadcasts = Broadcasts(cursor, chooser, actors);

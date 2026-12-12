@@ -168,9 +168,17 @@ public sealed class FactsJudgingTests
 
         public Uri? PublicUrl => new("http://play.example.com:8080/");
 
-        public Task<JsonObject> ResetAsync(string snapshot, bool skipDbReplace, CancellationToken cancellationToken) => throw new InvalidOperationException("リセットはない");
+        public Task RestoreAsync(string snapshot, bool skipDbReplace, CancellationToken cancellationToken) => throw new InvalidOperationException("リセットはない");
 
-        public Task<Custos.Core.Adapters.SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken) => Task.FromResult(new Custos.Core.Adapters.SettleResult(true, 0, "test", 0));
+        public Task<JsonObject> CompareSnapshotAsync(string snapshot, CancellationToken cancellationToken) => throw new InvalidOperationException("スナップショットはない");
+
+        public Task<string> DbStampAsync(CancellationToken cancellationToken) => Task.FromResult(string.Empty);
+
+        public Task UpAsync(FoundationUp options, CancellationToken cancellationToken) => throw new InvalidOperationException("起動しない");
+
+        public Task<int> RemoveCalibrationBuildsAsync(CancellationToken cancellationToken) => Task.FromResult(0);
+
+        public int InjectedCount(string rule, long sinceSeq) => 0;
 
         public Task<Custos.Core.Adapters.SnapshotInfo> SnapshotSaveAsync(string name, bool overwrite, CancellationToken cancellationToken) => throw new InvalidOperationException("スナップショットはない");
 

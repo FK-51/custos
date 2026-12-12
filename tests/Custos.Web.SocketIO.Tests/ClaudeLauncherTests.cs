@@ -9,7 +9,6 @@ using Custos.Core.Util;
 using Custos.Verification.Agents;
 using Custos.Web.Agents;
 using Custos.Verification.Calibration;
-using Custos.Web.SocketIO.Calibration;
 
 namespace Custos.Web.SocketIO.Tests;
 

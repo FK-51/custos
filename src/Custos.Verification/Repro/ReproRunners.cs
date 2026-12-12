@@ -199,7 +199,7 @@ public sealed class TimeProber
         var rounds = new JsonArray();
         foreach (var margin in Margins)
         {
-            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             await driver.ClockAsync(new ClockCommand("resume"), cancellationToken).ConfigureAwait(false);
             var roundStart = Send.Cursor(driver);
             var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
@@ -246,7 +246,7 @@ public sealed class TimeProber
             await Task.WhenAll(send, tick).ConfigureAwait(false);
             await driver.ClockAsync(new ClockCommand("resume"), cancellationToken).ConfigureAwait(false);
             await driver.SettleAsync(TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
-            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+            await _platform.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
 
             // 着手の後に、次の人と同じ人に届いた選択の要求の数（事実）
             var after = driver.Facts(cursor).Messages().Where(m => m.Direction == MessageDirection.FromApp && m.IsNamed() && m.Name == choiceEvent).ToList();
@@ -314,12 +314,12 @@ public sealed class DisruptionProber
         foreach (var file in files)
         {
             var name = Path.GetFileNameWithoutExtension(file);
-            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
             var scenario = Scenario.Load(file);
             var result = await new ScenarioRunner(_platform, _run, _log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
             _run.WriteJson($"disruption/{name}.json", JsonNode.Parse(Json.SerializeCompact(result)));
-            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+            await _platform.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
             var judges = await JudgeRunner.RunAsync(new JudgeContext(_platform, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
             var judged = judges.SelectMany(r => r.Findings).Where(f => !(f.Rule is "restart" or "crash" && scenario.Steps.Any(s => s.Kind == "restart_app"))).ToList();
             summary.Add(new JsonObject { ["scenario"] = name, ["ok"] = result.Ok, ["error"] = result.Error, ["judge_findings"] = judged.Count });

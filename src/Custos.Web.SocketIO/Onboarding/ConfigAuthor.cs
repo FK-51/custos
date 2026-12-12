@@ -7,6 +7,7 @@ using Custos.Core.Results;
 using Custos.Core.Util;
 using Custos.Verification.Agents;
 using Custos.Web.SocketIO.Adapter;
+using Custos.Verification;
 
 namespace Custos.Web.SocketIO.Onboarding;
 
@@ -165,7 +166,7 @@ public static class ConfigAuthor
 
             history.Add($"{page}:{target.Kind} \"{target.Text}\"");
             await File.AppendAllTextAsync(Path.Combine(dir, "actions.jsonl"), new JsonObject { ["step"] = steps, ["page"] = page, ["kind"] = target.Kind, ["text"] = target.Text, ["value"] = value, ["reason"] = reason }.ToJsonString() + "\n", cancellationToken).ConfigureAwait(false);
-            await lab.SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
         }
 
         var observation = new Observation(id, "ai", null, lab.State.SessionId, lab.State.RecordsDir, from, lab.Records.Activity().LastSeq, started, DateTimeOffset.UtcNow, steps, $"設定作成役（{agent.Label}）が遊んだ");

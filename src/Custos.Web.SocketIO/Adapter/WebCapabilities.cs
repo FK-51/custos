@@ -12,13 +12,13 @@ using Custos.Core.Util;
 using Custos.Statistics.Performance;
 using Custos.Verification.Agents;
 using Custos.Verification.Calibration;
-using Custos.Web.SocketIO.Calibration;
 using Custos.Verification.Determinism;
 using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Performance;
 using Custos.Verification.Probes;
 using Custos.Verification.Repro;
 using Custos.Verification.Scenarios;
+using Custos.Verification;
 
 namespace Custos.Web.SocketIO.Adapter;
 
@@ -41,7 +41,7 @@ internal sealed class WebJudging : IMachineJudging
             baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
             var result = await new ScenarioRunner(lab.Platform(), run, _adapter.Log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
             run.WriteJson("scenario.json", JsonNode.Parse(Json.SerializeCompact(result)));
-            await lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+            await lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         }
 
         var reports = await JudgeRunner.RunAsync(new JudgeContext(lab.Platform(), run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
@@ -164,7 +164,7 @@ internal sealed class WebCalibration : ICalibration
     public string Stack => "node-socketio-sqlite";
 
     public Task<IReadOnlyList<SeedCheckResult>> CheckSeedsAsync(Run run, IReadOnlyList<SeedDefinition> seeds, int decks, CancellationToken cancellationToken) =>
-        new SeedChecker(_adapter.Lab, run, _adapter.Log).CheckAsync(seeds, cancellationToken, decks);
+        new SeedChecker(_adapter, run, _adapter.Log).CheckAsync(seeds, cancellationToken, decks);
 
     public async Task<SeedAuthoringResult> AuthorSeedsAsync(Run run, RoleAgent author, int count, int seed, IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
@@ -172,18 +172,18 @@ internal sealed class WebCalibration : ICalibration
         var workspace = _adapter.Workspace;
         IReadOnlyList<SeedDraft> drafts = author.IsScripted
             ? await MutationSeedAuthor.GenerateAsync(workspace, workspace.AppRepo, count, seed, paths, cancellationToken).ConfigureAwait(false)
-            : await new AgentSeedAuthor(_adapter.Lab, run, author).RunAsync(count, cancellationToken).ConfigureAwait(false);
+            : await new AgentSeedAuthor(_adapter, run, author).RunAsync(count, cancellationToken).ConfigureAwait(false);
         var checks = await SeedAuthoring.CheckAsync(workspace.AppRepo, drafts, cancellationToken).ConfigureAwait(false);
         var ids = SeedAuthoring.Save(workspace, checks.Where(c => c.Ok).Select(c => c.Draft));
         return new SeedAuthoringResult(checks.Select(c => new SeedAuthoringRow(c.Draft.Kind, c.Draft.Description, c.Ok, c.Detail)).ToList(), ids);
     }
 
     public Task<CalibrationResult> CalibrateAsync(Run run, IReadOnlyList<SeedDefinition> seeds, IReadOnlyDictionary<string, SeedCheckResult> checks, int realBugs, Func<CancellationToken, Task<IReadOnlyList<Finding>>> explore, CancellationToken cancellationToken) =>
-        new Calibrator(_adapter.Lab, run, _adapter.Log).RunAsync(seeds, checks, realBugs, explore, cancellationToken);
+        new Calibrator(_adapter, run, _adapter.Log).RunAsync(seeds, checks, realBugs, explore, cancellationToken);
 
     public async Task<CanaryRunResult> CanaryAsync(Run run, int count, int seed, CancellationToken cancellationToken)
     {
-        var (results, rate) = await new CanaryRunner(_adapter.Lab, run, _adapter.Log).RunAsync(count, seed, cancellationToken).ConfigureAwait(false);
+        var (results, rate) = await new CanaryRunner(_adapter, run, _adapter.Log).RunAsync(count, seed, cancellationToken).ConfigureAwait(false);
         return new CanaryRunResult(results, rate, CanaryRunner.MaxGames);
     }
 

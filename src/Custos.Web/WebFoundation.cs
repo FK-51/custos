@@ -116,10 +116,30 @@ public sealed class WebFoundation : IFoundation
     public Uri? PublicUrl => _lab.PublicUrl;
 
     /// <inheritdoc />
-    public Task<JsonObject> ResetAsync(string snapshot, bool skipDbReplace, CancellationToken cancellationToken) => _lab.ResetAsync(snapshot, skipDbReplace, cancellationToken);
+    public Task RestoreAsync(string snapshot, bool skipDbReplace, CancellationToken cancellationToken) => _lab.RestoreAsync(snapshot, skipDbReplace, cancellationToken);
 
     /// <inheritdoc />
-    public Task<SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken) => _lab.SettleAsync(quiet, timeout, cancellationToken);
+    public Task<JsonObject> CompareSnapshotAsync(string snapshot, CancellationToken cancellationToken) => _lab.CompareSnapshotAsync(snapshot, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<string> DbStampAsync(CancellationToken cancellationToken) => _lab.DbStampAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public Task UpAsync(FoundationUp options, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return _lab.UpAsync(new UpOptions(options.Build, new HashSet<string>(StringComparer.Ordinal), null, false, options.Egress, options.AppSource), cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<int> RemoveCalibrationBuildsAsync(CancellationToken cancellationToken) => ImageBuilder.RemoveCalibrationImagesAsync(_lab.Docker, cancellationToken);
+
+    /// <inheritdoc />
+    public int InjectedCount(string rule, long sinceSeq)
+    {
+        var path = Path.Combine(_lab.State.RecordsDir, "raw.jsonl");
+        return File.Exists(path) ? RawLogReader.Read(path, sinceSeq).Count(r => r.Injected == rule) : 0;
+    }
 
     /// <inheritdoc />
     public Task<SnapshotInfo> SnapshotSaveAsync(string name, bool overwrite, CancellationToken cancellationToken) => _lab.SnapshotSaveAsync(name, overwrite, cancellationToken);

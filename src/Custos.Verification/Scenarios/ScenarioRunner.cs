@@ -298,7 +298,7 @@ public sealed class ScenarioRunner
 
             case "settle":
                 {
-                    var result = await _platform.Foundation.SettleAsync(
+                    var result = await _platform.SettleAsync(
                         TimeSpan.FromMilliseconds(args["quiet_ms"]?.GetValue<long>() ?? 500),
                         TimeSpan.FromMilliseconds(args["timeout_ms"]?.GetValue<long>() ?? 15000),
                         cancellationToken).ConfigureAwait(false);
@@ -408,7 +408,7 @@ public sealed class ScenarioRunner
 
             case "reset":
                 {
-                    var result = await _platform.Foundation.ResetAsync(OptStr(args, "snapshot") ?? "initial", false, cancellationToken).ConfigureAwait(false);
+                    var result = await _platform.ResetAsync(OptStr(args, "snapshot") ?? "initial", false, cancellationToken).ConfigureAwait(false);
                     _cursors.Clear();
                     return (result["matches"]?.GetValue<bool>() == true, result.ToJsonString(), result);
                 }

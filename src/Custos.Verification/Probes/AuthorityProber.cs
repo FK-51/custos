@@ -76,7 +76,7 @@ public sealed class AuthorityProber
         var rows = new JsonArray();
         foreach (var name in events)
         {
-            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var runner = new ScenarioRunner(_platform, _run, _log);
             var prepared = await runner.RunAsync(Scenario.Load(context), cancellationToken).ConfigureAwait(false);
             if (!prepared.Ok)
@@ -109,7 +109,7 @@ public sealed class AuthorityProber
                 continue;
             }
 
-            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await _platform.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             var state = await new StateReader(_platform).ReadAsync(fakes.Values.Select(f => f.Key).DistinctBy(k => k.Name).ToList(), null, "main", cancellationToken).ConfigureAwait(false);
             var accepted = new List<string>();
             foreach (var result in state)

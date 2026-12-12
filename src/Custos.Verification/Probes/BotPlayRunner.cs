@@ -46,7 +46,7 @@ public sealed class BotPlayRunner
 
         if (reset)
         {
-            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         }
 
         var scenario = Scenario.Load(path);
@@ -91,7 +91,7 @@ public sealed class BotPlayRunner
             }
         }
 
-        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        await _platform.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
         var context = new JudgeContext(_platform, _run, baseline);
         var reports = await JudgeRunner.RunAsync(context, JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         findings.AddRange(reports.SelectMany(r => r.Findings));

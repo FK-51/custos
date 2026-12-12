@@ -86,7 +86,7 @@ public sealed class SecurityProber
             return [];
         }
 
-        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var scenario = Scenario.Load(path);
         var runner = new ScenarioRunner(_platform, _run, _log);
         for (var i = 0; i < count; i++)
@@ -100,7 +100,7 @@ public sealed class SecurityProber
             }
         }
 
-        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+        await _platform.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         var findings = new List<Finding>();
         var report = new JsonArray();
         foreach (var key in keys)
@@ -162,14 +162,14 @@ public sealed class SecurityProber
 
         foreach (var (kind, marker, payload) in payloads)
         {
-            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var schemaBefore = await SchemaAsync(cancellationToken).ConfigureAwait(false);
             var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
             var runner = new ScenarioRunner(_platform, _run, _log);
             runner.Variables["payload"] = JsonValue.Create(payload);
             runner.Variables["marker"] = JsonValue.Create(marker);
             var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
-            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+            await _platform.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
             var entry = new JsonObject { ["kind"] = kind, ["payload"] = payload, ["marker"] = marker, ["scenario_ok"] = result.Ok, ["scenario_error"] = result.Error };
             var stored = await StoredAsync(payload, cancellationToken).ConfigureAwait(false);
             entry["stored_verbatim_in"] = new JsonArray(stored.Select(s => (JsonNode?)JsonValue.Create(s)).ToArray());
@@ -255,14 +255,14 @@ public sealed class SecurityProber
             return [NotPrepared("席の乗っ取りの検査", "hijack.yaml")];
         }
 
-        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
 
         // 起点：この検査のシナリオより後の事実だけを見る
         var start = Send.Cursor(_platform.Driver);
         var runner = new ScenarioRunner(_platform, _run, _log);
         var result = await runner.RunAsync(Scenario.Load(path), cancellationToken).ConfigureAwait(false);
-        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+        await _platform.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         _run.WriteJson(HijackScenarioFile, JsonNode.Parse(Json.SerializeCompact(result)));
         var findings = new List<Finding>();
         if (!runner.Variables.TryGetValue("hijack", out var node) || node is not JsonObject hijack)

@@ -4,6 +4,8 @@ using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using Custos.Core.Onboarding;
 using Custos.Core.Util;
+using Custos.Verification;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Onboarding;
 
@@ -80,7 +82,7 @@ public sealed class Observer
                 error = e.Message.Length > 200 ? e.Message[..200] : e.Message;
             }
 
-            await _lab.SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await _lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             var after = _lab.Records.Activity().LastSeq;
             var line = new JsonObject
             {

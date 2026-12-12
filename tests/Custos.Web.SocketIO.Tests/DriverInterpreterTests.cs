@@ -151,6 +151,47 @@ public sealed class DriverInterpreterTests
         }
     }
 
+    [Fact]
+    public async Task ActivityIgnoresLongPollsAndForgetsRequestsOfClosedConnections()
+    {
+        var traffic = new Traffic();
+        var dir = Path.Combine(Path.GetTempPath(), "custos-driver-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var conn = traffic.Open("c1");
+            traffic.Get(conn, "/socket.io/?EIO=4&transport=polling", "0{\"sid\":\"s1\",\"upgrades\":[\"websocket\"],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":1000000}");
+
+            // 答えを待つのが普通の長いポーリングは、答えの返っていない要求に数えない
+            traffic.Request(conn, "GET", "/socket.io/?EIO=4&transport=polling&sid=s1");
+            await using (var driver = new WebSocketIODriver(Context(traffic, dir)))
+            {
+                Assert.Equal(0, driver.Activity().OpenRequests);
+                Assert.NotEqual(DateTimeOffset.MinValue, driver.Activity().LastActivity);
+            }
+
+            // ふつうの要求は、答えが返るまで数える。答えを返さずに接続が閉じたら、もう数えない（記録用のプロキシの後始末と同じ）
+            var other = traffic.Open("c2");
+            traffic.Request(other, "GET", "/api/rooms");
+            await using (var driver = new WebSocketIODriver(Context(traffic, dir)))
+            {
+                Assert.Equal(1, driver.Activity().OpenRequests);
+            }
+
+            traffic.Close(other, "reset");
+            await using (var driver = new WebSocketIODriver(Context(traffic, dir)))
+            {
+                Assert.Equal(0, driver.Activity().OpenRequests);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
     internal static DriverContext Context(Traffic traffic, string dir) => new(
         new ListRawRecords(traffic.Raw),
         new NoAgents(),
@@ -254,6 +295,10 @@ public sealed class DriverInterpreterTests
 
             Add(new WebRawRecord { Type = RawRecordTypes.HttpResponse, Conn = conn, Client = Client(conn), Method = "POST", Target = target, Status = status, RequestSeq = request, BodyKept = true, BodyB64 = Convert.ToBase64String("ok"u8.ToArray()), BodySize = 2 });
         }
+
+        /// <summary>答えのまだ返っていない要求。</summary>
+        public void Request(long conn, string method, string target) =>
+            Add(new WebRawRecord { Type = RawRecordTypes.HttpRequest, Conn = conn, Client = Client(conn), Method = method, Target = target, BodyKept = true, BodySize = 0 });
 
         public void Plain(long conn, string method, string target, string body)
         {

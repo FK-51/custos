@@ -7,6 +7,7 @@ using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.Lab;
 using Custos.Verification.Scenarios;
 using Custos.Web.SocketIO.Adapter;
+using Custos.Verification;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -223,7 +224,7 @@ public sealed class C4Records : WebItem
             var received = await client.CallObjectAsync("user.events", new JsonObject { ["user"] = user }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             await client.CallAsync("user.disconnect", new JsonObject { ["user"] = user }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             await client.CallAsync("user.remove", new JsonObject { ["user"] = user }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            await lab.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
 
             var records = lab.Records.Read(startSeq).Where(e => e.Kind == "eio").ToList();
             var sids = lab.Records.SocketIds().Where(p => p.Value == socketId).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);

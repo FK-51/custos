@@ -17,6 +17,7 @@ using Custos.Web.Docker;
 using Custos.Web.Lab;
 using Custos.Verification.Scenarios;
 using Custos.Verification.State;
+using Custos.Verification;
 
 namespace Custos.Web.SocketIO.Adapter;
 
@@ -227,7 +228,7 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
     }
 
     public Task<SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken) =>
-        _adapter.Lab.SettleAsync(quiet, timeout, cancellationToken);
+        PlatformControl.SettleAsync(_adapter, quiet, timeout, cancellationToken);
 
     public Task<SnapshotInfo> SnapshotSaveAsync(string name, bool overwrite, CancellationToken cancellationToken) =>
         _adapter.Lab.SnapshotSaveAsync(name, overwrite, cancellationToken);
@@ -238,7 +239,7 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
             .ToList();
 
     public Task<JsonObject> ResetAsync(string snapshot, CancellationToken cancellationToken) =>
-        _adapter.Lab.ResetAsync(snapshot, skipDbReplace: false, cancellationToken);
+        PlatformControl.ResetAsync(_adapter, snapshot, skipDbReplace: false, cancellationToken);
 
     public Task<ScenarioResult> RunScenarioAsync(Run? run, Scenario scenario, CancellationToken cancellationToken) =>
         new ScenarioRunner(_adapter.Lab.Platform(), run, _adapter.Log).RunAsync(scenario, cancellationToken);

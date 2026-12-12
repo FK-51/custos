@@ -116,7 +116,7 @@ public sealed class DeterminismRunner
     {
         ArgumentNullException.ThrowIfNull(scenario);
         var keys = _platform.Config.State.Keys.Values.Where(k => k.Source is SqlSource or SocketSource).ToList();
-        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var driver = _platform.Driver;
         var startSeq = Send.Cursor(driver);
         var startRaw = _platform.Foundation.TrafficSeq();
@@ -137,7 +137,7 @@ public sealed class DeterminismRunner
         }
 
         var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
-        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+        await _platform.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
         var values = await new StateReader(_platform).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
         var state = new SortedDictionary<string, JsonNode?>(StringComparer.Ordinal);
         foreach (var value in values)

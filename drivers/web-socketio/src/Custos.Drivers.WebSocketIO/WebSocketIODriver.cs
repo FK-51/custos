@@ -34,8 +34,8 @@ public sealed class WebSocketIODriver : IDriver
     private readonly Dictionary<string, string> _users = new(StringComparer.Ordinal);
     private readonly HashSet<string> _stickyFaults = new(StringComparer.Ordinal);
     private readonly HashSet<string> _rawSessions = new(StringComparer.Ordinal);
-    private readonly HashSet<long> _openRequests = [];
-    private readonly HashSet<long> _parkedRequests = [];
+    private readonly Dictionary<long, long> _openRequests = [];
+    private readonly Dictionary<long, long> _parkedRequests = [];
     private DateTimeOffset _lastActivity = DateTimeOffset.MinValue;
     private readonly Dictionary<string, int> _stickyHits = new(StringComparer.Ordinal);
     private readonly string _usersPath;
@@ -406,14 +406,6 @@ public sealed class WebSocketIODriver : IDriver
     {
         if (phase == ResetPhase.Before)
         {
-            // 利用者側の接続を片付ける（残すと、アプリの再起動の後に再接続して状態を変える）
-            foreach (var via in new[] { DriverUser.Honest, DriverUser.Attacker })
-            {
-                await _context.UserAgents.CallAsync(via, "users.clear", [], TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
-            }
-
-            _rawSessions.Clear();
-
             long? seq = null;
             if (_context.Settings.TestApi && _stickyFaults.Count > 0)
             {
@@ -429,13 +421,28 @@ public sealed class WebSocketIODriver : IDriver
                 }
             }
 
+            // 利用者側の接続を片付ける（残すと、アプリの再起動の後に再接続して状態を変える）。片付けに失敗しても、リセットは続ける
+            foreach (var via in new[] { DriverUser.Honest, DriverUser.Attacker })
+            {
+                try
+                {
+                    await _context.UserAgents.CallAsync(via, "users.clear", [], TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+                }
+                catch (CustosException e)
+                {
+                    _context.Log($"利用者側の片付けに失敗しました（users.clear）：{e.Message}");
+                }
+            }
+
+            _rawSessions.Clear();
             return Control(ControlAction.Reset, true, "利用者の接続を片付けました", seq, new JsonObject { ["phase"] = "before" });
         }
 
         long? last = null;
-        foreach (var name in _stickyFaults.Order(StringComparer.Ordinal))
+        if (_stickyFaults.Count > 0)
         {
-            var response = await _context.Management.RequestAsync(ManagementPort.Control, "POST", "/__verify/faults", new JsonObject { ["name"] = name, ["enabled"] = true }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+            var names = new JsonArray(_stickyFaults.Order(StringComparer.Ordinal).Select(n => (JsonNode?)JsonValue.Create(n)).ToArray());
+            var response = await _context.Management.RequestAsync(ManagementPort.Control, "POST", "/__verify/faults", new JsonObject { ["enable"] = names }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
             last = response.Seq;
         }
 
@@ -479,7 +486,9 @@ public sealed class WebSocketIODriver : IDriver
         var response = await _context.Management.RequestAsync(ManagementPort.Control, "POST", "/__verify/faults", new JsonObject { ["name"] = name, ["enabled"] = enabled }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
         if (enabled && sticky)
         {
+            // 残している異常の当たった回数は、有効にしたときから数え直す
             _stickyFaults.Add(name);
+            _stickyHits.Remove(name);
         }
         else if (!enabled)
         {
@@ -487,6 +496,32 @@ public sealed class WebSocketIODriver : IDriver
         }
 
         return Control(ControlAction.Fault, response.Status == 200, $"異常 {name}：{(enabled ? "有効" : "無効")}（{response.Status}）", response.Seq, response.Body?.DeepClone());
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<DriverFault>> FaultsAsync(CancellationToken cancellationToken)
+    {
+        Require(DriverCapabilities.ControlFaults);
+        var response = await _context.Management.RequestAsync(ManagementPort.Control, "GET", "/__verify/faults", null, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+        var list = new List<DriverFault>();
+        foreach (var fault in (response.Body?["faults"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            var name = fault["name"]?.ToString() ?? string.Empty;
+            int? hits = fault["hits"] is JsonValue v && v.TryGetValue<int>(out var count) ? count + _stickyHits.GetValueOrDefault(name) : null;
+            list.Add(new DriverFault(name, fault["enabled"]?.GetValue<bool>() == true, fault["loaded"]?.GetValue<bool>() != false, hits));
+        }
+
+        return list;
+    }
+
+    /// <inheritdoc />
+    public async Task<ControlFact> ClearFaultsAsync(CancellationToken cancellationToken)
+    {
+        Require(DriverCapabilities.ControlFaults);
+        _stickyFaults.Clear();
+        _stickyHits.Clear();
+        var response = await _context.Management.RequestAsync(ManagementPort.Control, "POST", "/__verify/faults", new JsonObject { ["disable_all"] = true }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+        return Control(ControlAction.Fault, response.Status == 200, $"異常をすべて無効にしました（{response.Status}）", response.Seq, response.Body?.DeepClone());
     }
 
     /// <inheritdoc />
@@ -525,11 +560,11 @@ public sealed class WebSocketIODriver : IDriver
                 var target = record.Target ?? string.Empty;
                 if (record.Method == "GET" && HttpTarget.Query(target, "transport") == "polling" && HttpTarget.Query(target, "sid") != null)
                 {
-                    _parkedRequests.Add(record.Seq);
+                    _parkedRequests[record.Seq] = record.Conn;
                 }
                 else
                 {
-                    _openRequests.Add(record.Seq);
+                    _openRequests[record.Seq] = record.Conn;
                     _lastActivity = Max(_lastActivity, record.Ts);
                 }
 
@@ -547,11 +582,28 @@ public sealed class WebSocketIODriver : IDriver
                 _lastActivity = Max(_lastActivity, record.Ts);
                 break;
             case RawRecordTypes.ConnClose:
-                // 応答を返さずに閉じた接続の要求は、もう開いていない
+                // 応答を返さずに閉じた接続の要求は、もう開いていない（記録用のプロキシも、要求の後始末で数から外していた）
+                foreach (var seq in _openRequests.Where(p => p.Value == record.Conn).Select(p => p.Key).ToList())
+                {
+                    _openRequests.Remove(seq);
+                }
+
+                foreach (var seq in _parkedRequests.Where(p => p.Value == record.Conn).Select(p => p.Key).ToList())
+                {
+                    _parkedRequests.Remove(seq);
+                }
+
                 break;
             default:
                 break;
         }
+    }
+
+    /// <inheritdoc />
+    public DriverActivity Activity()
+    {
+        var (last, open) = TrafficState();
+        return new DriverActivity(last, open);
     }
 
     /// <summary>通信の最後の動きの時刻と、答えの返っていない要求（長いポーリングを除く）の数。</summary>

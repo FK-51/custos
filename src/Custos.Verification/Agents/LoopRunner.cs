@@ -50,7 +50,7 @@ public sealed class ScriptedExplorer : IExplorer
             file = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "explore", "free.yaml");
         }
 
-        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var from = _platform.Foundation.TrafficSeq();
         var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
         var runner = new ScenarioRunner(_platform, _run, _log);
@@ -59,7 +59,7 @@ public sealed class ScriptedExplorer : IExplorer
         runner.Variables["seed"] = JsonValue.Create(seed);
         var scenario = Scenario.Load(file);
         var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
-        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        await _platform.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
         var to = _platform.Foundation.TrafficSeq();
 
         // 操作：ボットの着手と、シナリオで送ったイベント（記録と同じ形で書く）
@@ -151,7 +151,7 @@ public sealed class AgentExplorer : IExplorer
     /// <inheritdoc />
     public async Task<TrialReport> ExploreAsync(LedgerEntry? entry, string trialId, int seed, CancellationToken cancellationToken)
     {
-        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var from = _platform.Foundation.TrafficSeq();
         var launcher = AgentLaunchers.Create(_platform, _agent.Agent);
         var url = (_platform.Foundation.PublicUrl ?? throw new CustosException("利用者側から見たアプリの入口がありません")).ToString().TrimEnd('/');
@@ -162,7 +162,7 @@ public sealed class AgentExplorer : IExplorer
             : $"確認対象：{entry.Kind} の「{entry.Target}」を、状況「{entry.Situation}」で使い、観点「{entry.Viewpoint}」を確かめてください。";
         var transcript = Path.Combine(_run.Dir, "trials", trialId, "transcript.txt");
         var run = await launcher.RunAsync(new AgentRunRequest(_agent.Role, _agent.Model, system, AgentTools.Explore, RolePrompts.ReportSchema(hints), assignment + "\nレポートは指定の JSON の形で返してください。", transcript), cancellationToken).ConfigureAwait(false);
-        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        await _platform.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
         var to = _platform.Foundation.TrafficSeq();
         var output = run.Structured as JsonObject ?? [];
         var actions = (output["actions"] as JsonArray ?? []).OfType<JsonObject>()
@@ -464,7 +464,7 @@ public sealed class HiddenRunner
 
     private async Task<(bool Failed, string Detail, IReadOnlyList<Finding> Findings)> RunOneAsync(string file, Dictionary<string, JsonNode?> variables, CancellationToken cancellationToken)
     {
-        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
         var runner = new ScenarioRunner(_platform, null, _log);
         foreach (var pair in variables)
@@ -473,7 +473,7 @@ public sealed class HiddenRunner
         }
 
         var result = await runner.RunAsync(Scenario.Load(file), cancellationToken).ConfigureAwait(false);
-        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        await _platform.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
         var judges = await JudgeRunner.RunAsync(new JudgeContext(_platform, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = judges.SelectMany(r => r.Findings).Where(f => f.Stage == 1 && f.Category != "coverage").ToList();
         var failed = !result.Ok || findings.Count > 0;

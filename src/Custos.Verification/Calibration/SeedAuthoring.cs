@@ -6,9 +6,9 @@ using Custos.Core.Agents;
 using Custos.Core.Results;
 using Custos.Core.Util;
 using Custos.Verification.Agents;
-using Custos.Web.SocketIO.Adapter;
+using Custos.Core.Foundations;
 
-namespace Custos.Web.SocketIO.Calibration;
+namespace Custos.Verification.Calibration;
 
 /// <summary>校正用バグの下書き（ID を振る前）。</summary>
 public sealed record SeedDraft(string Kind, string Description, string Patch, string Confirm, bool Crash, string Origin);
@@ -323,14 +323,14 @@ public static class MutationSeedAuthor
 /// </summary>
 public sealed class AgentSeedAuthor
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly RoleAgent _agent;
 
     /// <summary>作る。</summary>
-    public AgentSeedAuthor(Lab.Lab lab, Run run, RoleAgent agent)
+    public AgentSeedAuthor(IPlatform platform, Run run, RoleAgent agent)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _agent = agent;
     }
@@ -351,13 +351,13 @@ public sealed class AgentSeedAuthor
     /// <summary>実行して、下書きを回収する。</summary>
     public async Task<IReadOnlyList<SeedDraft>> RunAsync(int count, CancellationToken cancellationToken)
     {
-        var launcher = AgentLaunchers.Create(_lab.Platform(), _agent.Agent);
+        var launcher = AgentLaunchers.Create(_platform, _agent.Agent);
         if (launcher.Unavailable() is { } reason)
         {
             throw new CustosException($"シード作成役（{_agent.Agent}）を起動できません：" + reason);
         }
 
-        var workspace = _lab.Workspace.SandboxWorkspaceDir;
+        var workspace = _platform.Foundation.Sandbox.WorkspaceDir;
         var outDir = Path.Combine(workspace, ".custos-seeds");
         if (Directory.Exists(outDir))
         {
@@ -365,7 +365,7 @@ public sealed class AgentSeedAuthor
         }
 
         Directory.CreateDirectory(outDir);
-        await File.WriteAllTextAsync(Path.Combine(outDir, "_template.yaml"), SeedAuthoring.Confirm(_lab.Workspace, 1), cancellationToken).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(outDir, "_template.yaml"), SeedAuthoring.Confirm(_platform.Workspace, 1), cancellationToken).ConfigureAwait(false);
         var transcript = Path.Combine(_run.Dir, "seed-author", "transcript.txt");
         var result = await launcher.RunAsync(new AgentRunRequest("seed_author", _agent.Model, Prompt(count), AgentTools.Change, null, Prompt(count), transcript), cancellationToken).ConfigureAwait(false);
         try

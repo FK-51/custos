@@ -6,6 +6,7 @@ using Custos.Core.Util;
 using Custos.Web.Lab;
 using Custos.Verification.Scenarios;
 using Custos.Web.SocketIO.Adapter;
+using Custos.Verification;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -333,7 +334,7 @@ public sealed class E4NoMarkers : WebItem
             // アプリにつながらなくても、届いたリクエストのヘッダーは調べられる
         }
 
-        await lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        await lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
         var requests = lab.Records.Http(startSeq).Where(e => e.Blocked != true).ToList();
         var problems = new List<string>();
         var report = new JsonObject { ["requests"] = requests.Count };

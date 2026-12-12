@@ -8,6 +8,7 @@ using Custos.Web.Lab;
 using Custos.Verification.Scenarios;
 using Custos.Verification.State;
 using Custos.Web.SocketIO.Adapter;
+using Custos.Verification;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -51,7 +52,7 @@ public sealed class B1Reset : WebItem
         }
 
         var oldSids = lab.Records.SocketIds().Where(p => socketIds.Contains(p.Value)).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
-        var reset = await lab.ResetAsync("initial", context.IsBroken(ComposeWriter.Breaks.ResetSkipDbReplace), cancellationToken).ConfigureAwait(false);
+        var reset = await lab.Platform().ResetAsync("initial", context.IsBroken(ComposeWriter.Breaks.ResetSkipDbReplace), cancellationToken).ConfigureAwait(false);
         var cursor = lab.Records.Activity().LastSeq;
         await Task.Delay(1500, cancellationToken).ConfigureAwait(false);
 
@@ -102,7 +103,7 @@ public sealed class B2Settle : WebItem
         var lab = LabOf(context);
         var evidence = new List<Evidence>();
         var breakSettle = context.IsBroken(ComposeWriter.Breaks.ReadWithoutSettle);
-        await lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await lab.Platform().ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var scenario = LoadScenario(context, "conformance/game-start.yaml") ?? throw new CustosException("scenarios/conformance/game-start.yaml がありません");
         var runner = new ScenarioRunner(lab.Platform(), context.Run, _ => { });
         var start = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
@@ -165,7 +166,7 @@ public sealed class B2Settle : WebItem
             var waited = 0.0;
             if (!breakSettle)
             {
-                var settle = await lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+                var settle = await lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
                 waited = settle.WaitedMs;
                 if (!settle.Settled)
                 {
@@ -307,7 +308,7 @@ public sealed class B2Settle : WebItem
         var bot = await botTask.ConfigureAwait(false);
 
         // 途中で見えた不変条件の破れが、完了待ちの後も残るか（残るなら本当の違反。残らないなら途中の状態）
-        await lab.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+        await lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
         var transient = new JsonArray();
         var persistent = new JsonArray();
         foreach (var id in violations.OfType<JsonObject>().Select(v => v["invariant"]?.GetValue<string>()).OfType<string>().Distinct(StringComparer.Ordinal))

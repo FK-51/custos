@@ -78,13 +78,26 @@ public interface IFoundation
     Uri? PublicUrl { get; }
 
     /// <summary>
-    /// スナップショットの状態に戻す。返り値の matches が true なら、戻した状態がスナップショットと一致した。
+    /// リセットの基盤の分。共通コア（PlatformControl.ResetAsync）が、ドライバのリセットの前（利用者側の接続の片付け）と後（残す異常の有効にし直し）の間に呼ぶ。
+    /// 利用者側のブラウザを片付け、アプリを止め、以前の接続を切り、DB をスナップショットに差し替え、アプリを起動し直し、応答するまで待つ。
     /// skipDbReplace は、わざと壊す確認（B-1：DB を戻さない）。
     /// </summary>
-    Task<JsonObject> ResetAsync(string snapshot, bool skipDbReplace, CancellationToken cancellationToken);
+    Task RestoreAsync(string snapshot, bool skipDbReplace, CancellationToken cancellationToken);
 
-    /// <summary>通信と状態の更新が、quiet の間止まるまで待つ（上限 timeout）。</summary>
-    Task<SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken);
+    /// <summary>いまの DB が、スナップショットと一致するか（表ごとの内容のハッシュ）。返り値は snapshot、matches、mismatched_tables、tables。</summary>
+    Task<JsonObject> CompareSnapshotAsync(string snapshot, CancellationToken cancellationToken);
+
+    /// <summary>DB のファイルの様子（変わったかを比べる文字列）。共通コアの完了待ちが、ドライバの通信の動きと合わせて使う。</summary>
+    Task<string> DbStampAsync(CancellationToken cancellationToken);
+
+    /// <summary>検証環境を起動し直す（校正：校正用バグを当てたアプリの複製のビルド、パッチなしのビルドへの戻し）。</summary>
+    Task UpAsync(FoundationUp options, CancellationToken cancellationToken);
+
+    /// <summary>校正用ビルド（配備できないビルド）のイメージを消す。消した数を返す。</summary>
+    Task<int> RemoveCalibrationBuildsAsync(CancellationToken cancellationToken);
+
+    /// <summary>基盤が注入した異常（規則の名前）が、生の通信の記録で sinceSeq より後に何回当たったか。</summary>
+    int InjectedCount(string rule, long sinceSeq);
 
     /// <summary>スナップショットを取る。</summary>
     Task<SnapshotInfo> SnapshotSaveAsync(string name, bool overwrite, CancellationToken cancellationToken);
@@ -110,6 +123,9 @@ public interface IFoundation
     /// </summary>
     Task<IsolatedResult> RunIsolatedAsync(string image, IReadOnlyDictionary<string, string> readOnlyMounts, string entrypoint, IReadOnlyList<string> args, string? stdin, TimeSpan timeout, CancellationToken cancellationToken);
 }
+
+/// <summary>検証環境の起動の指定。Build はビルドの種類（test：テスト用ビルド）、AppSource はアプリの複製の場所（null なら対象アプリのリポジトリ）。</summary>
+public sealed record FoundationUp(string Build, bool Egress, string? AppSource = null);
 
 /// <summary>基盤で動かしたコマンドの結果。</summary>
 public sealed record IsolatedResult(bool Succeeded, string StandardOutput, string StandardError);

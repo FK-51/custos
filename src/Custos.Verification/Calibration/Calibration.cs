@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Calibration;
+using Custos.Core.Foundations;
+using Custos.Core.Drivers;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
@@ -8,15 +10,14 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Statistics;
 using Custos.Verification.Judges;
-using Custos.Web.Lab;
 using Custos.Verification.Scenarios;
 using Custos.Verification.State;
-using Custos.Web.SocketIO.Adapter;
 using Custos.Verification.Probes;
 using Custos.Verification.Determinism;
 using Custos.Verification.Repro;
+using Custos.Verification;
 
-namespace Custos.Web.SocketIO.Calibration;
+namespace Custos.Verification.Calibration;
 
 /// <summary>
 /// 校正用バグの品質チェック（第19.5節）と層の自動割り当て（第19.11節）。
@@ -35,14 +36,14 @@ public sealed class SeedChecker
     /// <summary>最初に試す乱数のシード（以前の唯一の値）。2通り目からは 1 ずつ足す。</summary>
     public const long BaseRngSeed = 20261126;
 
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public SeedChecker(Lab.Lab lab, Run run, Action<string> log)
+    public SeedChecker(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -59,10 +60,10 @@ public sealed class SeedChecker
         ArgumentNullException.ThrowIfNull(seeds);
         var results = new List<SeedCheckResult>();
         var rngSeeds = RngSeeds(decks);
-        var egress = await Lab.EgressCheck.RunningAsync(_lab, cancellationToken).ConfigureAwait(false);
+        var egress = await _platform.Foundation.Sandbox.EgressUnavailableAsync(cancellationToken).ConfigureAwait(false) == null;
 
         // パッチなし（基準）の結果を、確認用シナリオと山札ごとに2回取る（再現するかを確かめる）
-        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress), cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.UpAsync(new FoundationUp("test", egress), cancellationToken).ConfigureAwait(false);
         var baseline = new Dictionary<(string Seed, long Rng), (Outcome First, Outcome Second)>();
         foreach (var seed in seeds)
         {
@@ -78,7 +79,7 @@ public sealed class SeedChecker
             string clone;
             try
             {
-                clone = await SeedStore.PrepareCloneAsync(_lab.Workspace, [seed], "check-" + seed.Id, cancellationToken).ConfigureAwait(false);
+                clone = await SeedStore.PrepareCloneAsync(_platform.Workspace, [seed], "check-" + seed.Id, cancellationToken).ConfigureAwait(false);
             }
             catch (CustosException e)
             {
@@ -88,7 +89,7 @@ public sealed class SeedChecker
 
             try
             {
-                await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress, clone), cancellationToken).ConfigureAwait(false);
+                await _platform.Foundation.UpAsync(new FoundationUp("test", egress, clone), cancellationToken).ConfigureAwait(false);
             }
             catch (CustosException e)
             {
@@ -99,10 +100,10 @@ public sealed class SeedChecker
             }
 
             // 自明すぎないか：起動直後に何もしないで判定する
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            var idleBaseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            var idleBaseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
             await Task.Delay(2000, cancellationToken).ConfigureAwait(false);
-            var idle = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, idleBaseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+            var idle = await JudgeRunner.RunAsync(new JudgeContext(_platform, _run, idleBaseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
             var trivial = idle.SelectMany(r => r.Findings).Any(f => f.Stage == 1 && f.Category != "coverage");
 
             // 山札を順に試し、効き目が出た最初のものを使う。どれでも出なければ、1通り目の結果を残す
@@ -126,8 +127,8 @@ public sealed class SeedChecker
         }
 
         // 元のビルドに戻し、校正用ビルドのイメージを消す（校正用バグ1件につき約 1.6GB 増えていた）
-        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress), cancellationToken).ConfigureAwait(false);
-        var removed = await ImageBuilder.RemoveCalibrationImagesAsync(_lab.Docker, cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.UpAsync(new FoundationUp("test", egress), cancellationToken).ConfigureAwait(false);
+        var removed = await _platform.Foundation.RemoveCalibrationBuildsAsync(cancellationToken).ConfigureAwait(false);
         _log($"校正用ビルドのイメージを {removed} 個消しました");
         _run.WriteJson("seeds-check.json", results);
         return results;
@@ -167,16 +168,16 @@ public sealed class SeedChecker
         // 決定性の測定と同じ読み方（シードと時計の固定、この回の通信の記録だけ、{run} の固定）で状態を読む。
         // 以前は時計も {run} も固定せず、socket の値に検証環境の起動からの通信をすべて混ぜていたので、同じビルドでも毎回ハッシュが変わっていた
         // （実際に食い違ったのは、利用者の名前「bob-<乱数>」だった）
-        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
         // {run}（利用者の名前などに使う）は、ScenarioRunner の既定では毎回の乱数なので、決定性の測定と同じく固定する
-        var once = await new DeterminismRunner(_lab.Platform(), _run).RunOnceAsync(Scenario.Load(seed.ConfirmPath), rngSeed, cancellationToken, new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["run"] = JsonValue.Create("seed") }).ConfigureAwait(false);
-        var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+        var once = await new DeterminismRunner(_platform, _run).RunOnceAsync(Scenario.Load(seed.ConfirmPath), rngSeed, cancellationToken, new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["run"] = JsonValue.Create("seed") }).ConfigureAwait(false);
+        var judges = await JudgeRunner.RunAsync(new JudgeContext(_platform, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = judges.SelectMany(r => r.Findings).Where(f => f.Stage == 1 && f.Category != "coverage").Select(f => $"{f.Judge}:{f.Rule}").Distinct(StringComparer.Ordinal).ToList();
-        var normalized = DeterminismRunner.Normalize(once.State, _lab.Config.State.Determinism, once.ConnectionOrder);
+        var normalized = DeterminismRunner.Normalize(once.State, _platform.Config.State.Determinism, once.ConnectionOrder);
         var stateHash = Hashing.Sha256Hex(Json.Canonical(DeterminismRunner.StateNode(normalized)));
 
         // 送信された状態（状態のスキーマにない項目も含む。例：公開前の札を送る校正用バグ）
-        var sent = DeterminismRunner.SentNode(_lab.Platform().Driver.Facts(once.StartSeq), once.ConnectionOrder);
+        var sent = DeterminismRunner.SentNode(_platform.Driver.Facts(once.StartSeq), once.ConnectionOrder);
         var sentHash = Hashing.Sha256Hex(Json.Canonical(sent));
         var screens = once.Result.Steps.Where(s => s.Kind == "browser_screenshot").Select(s => s.Data?.ToJsonString() ?? string.Empty);
 
@@ -203,14 +204,14 @@ public sealed class SeedChecker
 /// </summary>
 public sealed class Calibrator
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public Calibrator(Lab.Lab lab, Run run, Action<string> log)
+    public Calibrator(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -224,10 +225,10 @@ public sealed class Calibrator
 
         // 基準（パッチなし）での探索の結果。証拠の場所も残す（検証役の感度の測定で、パッチなしでも出る所見を除くため。第21.2節）
         // 出口のプロキシは始めたときと同じ（AI の探索役で校正するときと、校正の後の AI の役のため）
-        var egress = await Lab.EgressCheck.RunningAsync(_lab, cancellationToken).ConfigureAwait(false);
-        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress), cancellationToken).ConfigureAwait(false);
+        var egress = await _platform.Foundation.Sandbox.EgressUnavailableAsync(cancellationToken).ConfigureAwait(false) == null;
+        await _platform.Foundation.UpAsync(new FoundationUp("test", egress), cancellationToken).ConfigureAwait(false);
         // 証拠の範囲は、生の通信の通し番号（from より後、to まで）
-        var foundation = _lab.Platform().Foundation;
+        var foundation = _platform.Foundation;
         var baseFrom = foundation.TrafficSeq();
         var baseFindings = (await explore(cancellationToken).ConfigureAwait(false)).Select(f => f.Fingerprint).ToHashSet(StringComparer.Ordinal);
         _run.WriteJson("calibration/base.json", new JsonObject
@@ -239,9 +240,9 @@ public sealed class Calibrator
         var detected = new List<string>();
         foreach (var seed in seeds)
         {
-            var clone = await SeedStore.PrepareCloneAsync(_lab.Workspace, [seed], "calib-" + seed.Id, cancellationToken).ConfigureAwait(false);
-            await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress, clone), cancellationToken).ConfigureAwait(false);
-            var evidenceFrom = _lab.Platform().Foundation.TrafficSeq();
+            var clone = await SeedStore.PrepareCloneAsync(_platform.Workspace, [seed], "calib-" + seed.Id, cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.UpAsync(new FoundationUp("test", egress, clone), cancellationToken).ConfigureAwait(false);
+            var evidenceFrom = _platform.Foundation.TrafficSeq();
             var found = await explore(cancellationToken).ConfigureAwait(false);
             var onlyPatched = found.Where(f => !baseFindings.Contains(f.Fingerprint) && f.Category != "coverage").ToList();
 
@@ -251,7 +252,7 @@ public sealed class Calibrator
                 ["seed"] = seed.Id,
                 ["detected"] = onlyPatched.Count > 0,
                 ["findings"] = new JsonArray(onlyPatched.Select(f => (JsonNode?)JsonValue.Create(f.Summary)).ToArray()),
-                ["evidence"] = new JsonObject { ["session"] = _lab.Platform().Foundation.SessionId, ["from"] = evidenceFrom, ["to"] = _lab.Platform().Foundation.TrafficSeq() },
+                ["evidence"] = new JsonObject { ["session"] = _platform.Foundation.SessionId, ["from"] = evidenceFrom, ["to"] = _platform.Foundation.TrafficSeq() },
             });
             if (onlyPatched.Count > 0)
             {
@@ -261,8 +262,8 @@ public sealed class Calibrator
             _log($"校正 {seed.Id}：{(onlyPatched.Count > 0 ? "見つかった" : "見つからなかった")}");
         }
 
-        await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress), cancellationToken).ConfigureAwait(false);
-        var removedImages = await ImageBuilder.RemoveCalibrationImagesAsync(_lab.Docker, cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.UpAsync(new FoundationUp("test", egress), cancellationToken).ConfigureAwait(false);
+        var removedImages = await _platform.Foundation.RemoveCalibrationBuildsAsync(cancellationToken).ConfigureAwait(false);
         _log($"校正用ビルドのイメージを {removedImages} 個消しました");
 
         // 層ごとの検出率（自明な層 R1V1 は推定から外す。第19.11節）
@@ -282,9 +283,9 @@ public sealed class Calibrator
         double? residual = overallLower is > 0 ? realBugs * (1 / overallLower.Value - 1) : null;
         var result = new CalibrationResult(_run.Id, DateTimeOffset.UtcNow, seeds.Select(s => s.Id).ToList(), detected, layers, overallLower, realBugs, residual, "generated");
         _run.WriteJson("calibration.json", result);
-        SeedStore.MarkUsed(_lab.Workspace, seeds.Select(s => s.Id));
-        var summary = Path.Combine(_lab.Workspace.DataDir, "calibration", "latest.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(summary) ?? _lab.Workspace.DataDir);
+        SeedStore.MarkUsed(_platform.Workspace, seeds.Select(s => s.Id));
+        var summary = Path.Combine(_platform.Workspace.DataDir, "calibration", "latest.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(summary) ?? _platform.Workspace.DataDir);
         File.WriteAllText(summary, Json.Serialize(result));
         return result;
     }
@@ -301,14 +302,14 @@ public sealed class CanaryRunner
     /// <summary>異常の箇所を通らなかったときに、シードを変えて回す対局の上限（1カナリアあたり）。</summary>
     public const int MaxGames = 5;
 
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public CanaryRunner(Lab.Lab lab, Run run, Action<string> log)
+    public CanaryRunner(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -317,10 +318,11 @@ public sealed class CanaryRunner
     public async Task<(IReadOnlyList<CanaryResult> Results, double CumulativeRate)> RunAsync(int count, int seed, CancellationToken cancellationToken)
     {
         var candidates = new List<(string Name, string Method)>();
-        if (await _lab.HasTestApiAsync(cancellationToken).ConfigureAwait(false))
+        if (_platform.Driver.Declaration.Has(DriverCapabilities.ControlFaults))
         {
-            var faults = await _lab.TestApiAsync("GET", "/__verify/faults", null, cancellationToken).ConfigureAwait(false);
-            candidates.AddRange((faults["faults"] as JsonArray ?? []).OfType<JsonObject>().Select(f => (f["name"]?.ToString() ?? string.Empty, "test_api")));
+            // アプリの中の異常（ドライバの control.faults。web-socketio ではテスト用API の /__verify/faults）
+            var faults = await _platform.Driver.FaultsAsync(cancellationToken).ConfigureAwait(false);
+            candidates.AddRange(faults.Select(f => (f.Name, "test_api")));
         }
 
         candidates.Add(("proxy-500-on-socket", "proxy"));
@@ -338,32 +340,31 @@ public sealed class CanaryRunner
         foreach (var (name, method) in chosen)
         {
             _log($"カナリア {name}（{method}）");
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var applied = true;
+            var driver = _platform.Driver;
             if (method == "test_api")
             {
-                // テスト用APIは enable の後に disable_all を処理するので、2回に分けて送る
-                await _lab.TestApiAsync("POST", "/__verify/faults", new JsonObject { ["disable_all"] = true }, cancellationToken).ConfigureAwait(false);
-                var set = await _lab.TestApiAsync("POST", "/__verify/faults", new JsonObject { ["enable"] = new JsonArray(name) }, cancellationToken).ConfigureAwait(false);
-                applied = (set["faults"] as JsonArray ?? []).OfType<JsonObject>().Any(f => f["name"]?.ToString() == name && f["enabled"]?.GetValue<bool>() == true && f["loaded"]?.GetValue<bool>() != false);
-
-                // 局面の検査などがリセット（アプリの再起動）をはさんでも、異常を有効にし直し、通った回数を足し合わせる
-                _lab.StickyFaults.Add(name);
-                _lab.StickyFaultHits.Remove(name);
+                // ほかの異常を消してから有効にする。局面の検査などがリセット（アプリの再起動）をはさんでも、ドライバが異常を有効にし直し、
+                // 通った回数を足し合わせる（sticky）
+                await driver.ClearFaultsAsync(cancellationToken).ConfigureAwait(false);
+                await driver.FaultAsync(name, enabled: true, sticky: true, cancellationToken).ConfigureAwait(false);
+                applied = (await driver.FaultsAsync(cancellationToken).ConfigureAwait(false)).Any(f => f.Name == name && f.Enabled && f.Loaded);
             }
             else
             {
-                var rules = _lab.ReadRules();
-                rules["rules"] = new JsonArray(new JsonObject { ["name"] = name, ["action"] = "status", ["status"] = 500, ["probability"] = 0.2, ["match"] = new JsonObject { ["path_prefix"] = "/socket.io", ["method"] = "POST" } });
-                await _lab.WriteRulesAsync(rules).ConfigureAwait(false);
-                await Task.Delay(700, cancellationToken).ConfigureAwait(false);
+                // 基盤の異常：プロトコルの経路への POST の2割に 500 を返す（経路はドライバの宣言から）
+                var paths = driver.Declaration.Deployment.ProtocolPaths;
+                var path = (paths.Count > 0 ? paths[0] : "/").TrimEnd('/');
+                await _platform.Foundation.SetFaultRulesAsync([new JsonObject { ["name"] = name, ["action"] = "status", ["status"] = 500, ["probability"] = 0.2, ["match"] = new JsonObject { ["path_prefix"] = path, ["method"] = "POST" } }], cancellationToken).ConfigureAwait(false);
+                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
             }
 
             List<Finding> findings = [];
             string detail;
             int? hits = null;
             var played = 0;
-            var startSeq = _lab.Records.Activity().LastSeq;
+            var startSeq = _platform.Foundation.TrafficSeq();
             try
             {
                 // 異常の箇所を通らなかったら（例：効果の誤りを仕込んだカードが一度も出なかった、500 を返す対象の通信がなかった）、
@@ -371,7 +372,7 @@ public sealed class CanaryRunner
                 // プロキシが注入した記録（injected にカナリアの名前）の数で見る
                 for (var attempt = 0; attempt < MaxGames; attempt++)
                 {
-                    var (games, gameFindings, _) = await new BotPlayRunner(_lab.Platform(), _run, _log).RunAsync(1, seed + attempt, false, cancellationToken).ConfigureAwait(false);
+                    var (games, gameFindings, _) = await new BotPlayRunner(_platform, _run, _log).RunAsync(1, seed + attempt, false, cancellationToken).ConfigureAwait(false);
                     played += games.Count;
                     findings.AddRange(gameFindings.Where(f => f.Category != "coverage"));
                     if (findings.Count > 0 || name == "accept-any-choice")
@@ -390,11 +391,11 @@ public sealed class CanaryRunner
 
                 // 参照モデル（あれば）で、この回の対局の手のログを確かめる（効果の誤りなど、段階1の機械判定では見えないもの）。
                 // 局面の検査はリセットして手のログを消すので、その前に行う
-                findings.AddRange((await new ReferenceHarness(_lab.Platform(), _run, _log).RunAsync(null, cancellationToken).ConfigureAwait(false)).Findings.Where(f => f.Category != "coverage"));
+                findings.AddRange((await new ReferenceHarness(_platform, _run, _log).RunAsync(null, cancellationToken).ConfigureAwait(false)).Findings.Where(f => f.Category != "coverage"));
 
                 if (name == "accept-any-choice")
                 {
-                    findings = [.. findings, .. (await new PhaseProber(_lab.Platform(), _run, _log).RunAsync(cancellationToken).ConfigureAwait(false)).Where(f => f.Rule == "unoffered_choice_accepted")];
+                    findings = [.. findings, .. (await new PhaseProber(_platform, _run, _log).RunAsync(cancellationToken).ConfigureAwait(false)).Where(f => f.Rule == "unoffered_choice_accepted")];
                 }
 
                 hits = await ExercisedCountAsync(name, method, startSeq, cancellationToken).ConfigureAwait(false);
@@ -416,21 +417,18 @@ public sealed class CanaryRunner
             {
                 if (method == "test_api")
                 {
-                    _lab.StickyFaults.Remove(name);
-                    await _lab.TestApiAsync("POST", "/__verify/faults", new JsonObject { ["disable_all"] = true }, cancellationToken).ConfigureAwait(false);
+                    await _platform.Driver.ClearFaultsAsync(cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
-                    var rules = _lab.ReadRules();
-                    rules["rules"] = new JsonArray();
-                    await _lab.WriteRulesAsync(rules).ConfigureAwait(false);
+                    await _platform.Foundation.SetFaultRulesAsync([], cancellationToken).ConfigureAwait(false);
                 }
             }
 
             bool? exercised = hits is { } hitCount ? hitCount > 0 : null;
             var result = new CanaryResult(name, method, applied, applied && exercised != false && findings.Count > 0, detail, exercised, played);
             results.Add(result);
-            Directory.CreateDirectory(Path.GetDirectoryName(history) ?? _lab.Workspace.DataDir);
+            Directory.CreateDirectory(Path.GetDirectoryName(history) ?? _platform.Workspace.DataDir);
             await File.AppendAllTextAsync(history, Json.SerializeCompact(new { name, method, applied = result.Applied, exercised, detected = result.Detected, games = played, run = _run.Id, at = DateTimeOffset.UtcNow }) + "\n", cancellationToken).ConfigureAwait(false);
         }
 
@@ -444,9 +442,9 @@ public sealed class CanaryRunner
         var fingerprints = new HashSet<string>(StringComparer.Ordinal);
         try
         {
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            var (_, gameFindings, _) = await new BotPlayRunner(_lab.Platform(), _run, _log).RunAsync(1, seed, false, cancellationToken).ConfigureAwait(false);
-            var (_, referenceFindings) = await new ReferenceHarness(_lab.Platform(), _run, _log).RunAsync(null, cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            var (_, gameFindings, _) = await new BotPlayRunner(_platform, _run, _log).RunAsync(1, seed, false, cancellationToken).ConfigureAwait(false);
+            var (_, referenceFindings) = await new ReferenceHarness(_platform, _run, _log).RunAsync(null, cancellationToken).ConfigureAwait(false);
             foreach (var finding in gameFindings.Concat(referenceFindings).Where(f => f.Category != "coverage"))
             {
                 fingerprints.Add(finding.Fingerprint);
@@ -466,17 +464,16 @@ public sealed class CanaryRunner
     private async Task<int?> ExercisedCountAsync(string name, string method, long sinceSeq, CancellationToken cancellationToken) =>
         method == "test_api"
             ? await FaultHitsAsync(name, cancellationToken).ConfigureAwait(false)
-            : _lab.Records.Read(sinceSeq).Count(e => e.Injected == name);
+            : _platform.Foundation.InjectedCount(name, sinceSeq);
 
     /// <summary>テスト用APIの hits（異常の箇所を通った回数）。定義が数えていなければ null。</summary>
     private async Task<int?> FaultHitsAsync(string name, CancellationToken cancellationToken)
     {
-        var faults = await _lab.TestApiAsync("GET", "/__verify/faults", null, cancellationToken).ConfigureAwait(false);
-        var fault = (faults["faults"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(f => f["name"]?.ToString() == name);
-        return fault?["hits"] is JsonValue v && v.TryGetValue<int>(out var hits) ? hits + _lab.StickyFaultHits.GetValueOrDefault(name) : null;
+        var fault = (await _platform.Driver.FaultsAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(f => f.Name == name);
+        return fault?.Hits;
     }
 
-    private string HistoryPath() => Path.Combine(_lab.Workspace.DataDir, "calibration", "canaries.jsonl");
+    private string HistoryPath() => Path.Combine(_platform.Workspace.DataDir, "calibration", "canaries.jsonl");
 }
 
 /// <summary>文字列化の補助。</summary>

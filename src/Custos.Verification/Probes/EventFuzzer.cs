@@ -89,7 +89,7 @@ public sealed class EventFuzzer
             }
 
             // 25件ごとに判定する（クラッシュ、処理されない例外、ハング）
-            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await _platform.SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             var context = new JudgeContext(_platform, _run, baseline);
             var reports = await JudgeRunner.RunAsync(context, [new AppHealthJudge(), new LogJudge()], cancellationToken).ConfigureAwait(false);
             var batchFindings = reports.SelectMany(r => r.Findings).Where(f => f.Stage == 1).ToList();
@@ -120,7 +120,7 @@ public sealed class EventFuzzer
                         }
                     }
 
-                    await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+                    await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
                     variables = await PrepareAsync(cancellationToken).ConfigureAwait(false);
                 }
 
@@ -166,7 +166,7 @@ public sealed class EventFuzzer
         _log($"アプリが落ちたので、直前の {batch.Count} 件を1件ずつ送り直して、原因の入力を探します");
         foreach (var candidate in batch)
         {
-            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var variables = await PrepareAsync(cancellationToken).ConfigureAwait(false);
             // 準備し直したので、元の（値を埋める前の）ひな形から、新しい部屋や利用者で埋め直す
             var original = originals[candidate.Index];

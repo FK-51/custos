@@ -8,6 +8,7 @@ using Custos.Core.Config;
 using Custos.Core.Util;
 using Custos.Web.Docker;
 using Custos.Web.Records;
+using Custos.Web.Wire;
 
 namespace Custos.Web.Lab;
 
@@ -32,14 +33,6 @@ public sealed class Lab : IAsyncDisposable
     private readonly Dictionary<string, AgentSession> _sessions = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _sessionLock = new(1, 1);
 
-    /// <summary>
-    /// リセットの後も有効にし直す異常の名前（テスト用APIの faults。カナリアの間だけ使う）。リセットはアプリを再起動するので、
-    /// 有効にした異常はメモリから消える。以前は、局面の検査（局面ごとにリセットする）の間、カナリアの異常が一度も効いていなかった。
-    /// </summary>
-    public HashSet<string> StickyFaults { get; } = new(StringComparer.Ordinal);
-
-    /// <summary>リセットで消えた分の、異常の箇所を通った回数（StickyFaults の hits の累計）。</summary>
-    public Dictionary<string, int> StickyFaultHits { get; } = new(StringComparer.Ordinal);
     private static readonly string DockerStateKey = "State";
     private LabState? _state;
 
@@ -137,7 +130,7 @@ public sealed class Lab : IAsyncDisposable
         var initial = Path.Combine(_workspace.SnapshotsDir, "initial.db");
         if (!File.Exists(initial))
         {
-            await SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+            await SettleIdleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
             await SnapshotSaveAsync("initial", overwrite: false, cancellationToken).ConfigureAwait(false);
             _log("初期のスナップショット initial を作りました");
         }
@@ -412,72 +405,51 @@ public sealed class Lab : IAsyncDisposable
     }
 
     /// <summary>
-    /// 利用者側を片付ける（リセットの一部）：スクリプトクライアントの利用者と生のクライアントを消し、ブラウザのページを閉じる。
-    /// 残すと、アプリの再起動の後に再接続して状態を変え、リセット後の状態が決まらなくなる。
+    /// 利用者側のブラウザを片付ける（リセットの基盤の分）。利用者側の接続（client、attacker の users.clear）は、ドライバがリセットの前に片付ける。
+    /// 片付けに失敗しても、リセットは続ける。
     /// </summary>
-    public async Task ClearUserSideAsync(CancellationToken cancellationToken)
+    public async Task ClearBrowsersAsync(CancellationToken cancellationToken)
     {
-        var layout = _config.Environment.Nodes;
-        var calls = new List<(Func<Task<Docker.AgentSession>> Agent, string Method)>();
-        for (var i = 1; i <= layout.HonestClients; i++)
-        {
-            var index = i;
-            calls.Add((() => ClientAsync(index, cancellationToken), "users.clear"));
-        }
-
-        for (var i = 1; i <= layout.AttackerClients; i++)
-        {
-            var index = i;
-            calls.Add((() => AttackerAsync(index, cancellationToken), "users.clear"));
-        }
-
-        for (var i = 1; i <= layout.Browsers; i++)
-        {
-            var index = i;
-            calls.Add((() => BrowserAsync(index, false, cancellationToken), "pages.close_all"));
-        }
-
-        foreach (var (agent, method) in calls)
+        for (var i = 1; i <= _config.Environment.Nodes.Browsers; i++)
         {
             try
             {
-                var session = await agent().ConfigureAwait(false);
-                await session.CallAsync(method, new JsonObject(), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+                var session = await BrowserAsync(i, false, cancellationToken).ConfigureAwait(false);
+                await session.CallAsync("pages.close_all", new JsonObject(), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
             }
             catch (CustosException e)
             {
-                _log($"利用者側の片付けに失敗しました（{method}）：{e.Message}");
+                _log($"利用者側の片付けに失敗しました（pages.close_all）：{e.Message}");
             }
         }
     }
 
     /// <summary>
-    /// リセットする（custos reset）。利用者側を片付け、アプリを止め、DB のファイルを差し替え、アプリを起動し直し、応答するまで待つ。
-    /// 以前の接続はプロキシで切る。メモリ上の状態は、再起動で元に戻る。
+    /// リセットの基盤の分（共通コアの PlatformControl.ResetAsync が、ドライバのリセットの前と後の間に呼ぶ）。利用者側のブラウザを片付け、アプリを止め、
+    /// 以前の接続をプロキシで切り、DB のファイルを差し替え（skipDbReplace なら差し替えない）、アプリを起動し直し、応答するまで待つ。
+    /// メモリ上の状態は、再起動で元に戻る。
     /// </summary>
-    public async Task<JsonObject> ResetAsync(string name, bool skipDbReplace, CancellationToken cancellationToken)
+    public async Task RestoreAsync(string name, bool skipDbReplace, CancellationToken cancellationToken)
     {
-        var snapshot = LoadSnapshot(name);
-        var stopwatch = Stopwatch.StartNew();
-        _log($"リセットします（{name}）");
-        await KeepStickyFaultHitsAsync(cancellationToken).ConfigureAwait(false);
-        await ClearUserSideAsync(cancellationToken).ConfigureAwait(false);
+        _ = LoadSnapshot(name);
+        await ClearBrowsersAsync(cancellationToken).ConfigureAwait(false);
         await _docker.RunCheckedAsync(["compose", "-f", State.ComposeFile, "-p", Project, "stop", "--timeout", "5", "app"], "アプリの停止", TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
         await DropConnectionsAsync().ConfigureAwait(false);
-        var ops = await OpsAsync(cancellationToken).ConfigureAwait(false);
         if (!skipDbReplace)
         {
+            var ops = await OpsAsync(cancellationToken).ConfigureAwait(false);
             await ops.CallAsync("db.restore", new JsonObject { ["db"] = DbPathInOps, ["from"] = $"/snapshots/{name}.db", ["uid"] = State.AppUid, ["gid"] = State.AppGid }, TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
         }
 
         await _docker.RunCheckedAsync(["compose", "-f", State.ComposeFile, "-p", Project, "start", "app"], "アプリの起動", TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
         await WaitHealthyAsync(TimeSpan.FromMinutes(3), cancellationToken).ConfigureAwait(false);
-        if (StickyFaults.Count > 0)
-        {
-            await TestApiAsync("POST", "/__verify/faults", new JsonObject { ["enable"] = new JsonArray(StickyFaults.Select(f => (JsonNode?)JsonValue.Create(f)).ToArray()) }, cancellationToken).ConfigureAwait(false);
-        }
+    }
 
-        await SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+    /// <summary>いまの DB が、スナップショットと一致するか（表ごとの内容のハッシュ）。返り値は snapshot、matches、mismatched_tables、tables。</summary>
+    public async Task<JsonObject> CompareSnapshotAsync(string name, CancellationToken cancellationToken)
+    {
+        var snapshot = LoadSnapshot(name);
+        var ops = await OpsAsync(cancellationToken).ConfigureAwait(false);
         var hash = await ops.CallObjectAsync("db.hash", new JsonObject { ["db"] = DbPathInOps }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
         var content = hash["content"] as JsonObject ?? [];
         var mismatched = new JsonArray();
@@ -503,26 +475,15 @@ public sealed class Lab : IAsyncDisposable
             ["matches"] = mismatched.Count == 0,
             ["mismatched_tables"] = mismatched,
             ["tables"] = hash["tables"]?.DeepClone(),
-            ["seconds"] = Math.Round(stopwatch.Elapsed.TotalSeconds, 2),
         };
     }
 
-    /// <summary>再起動で消える前に、StickyFaults の hits を累計に足す。</summary>
-    private async Task KeepStickyFaultHitsAsync(CancellationToken cancellationToken)
+    /// <summary>DB のファイルの様子（大きさと更新時刻。完了待ちで、DB の書き込みが止まったかを比べる）。</summary>
+    public async Task<string> DbStampAsync(CancellationToken cancellationToken)
     {
-        if (StickyFaults.Count == 0)
-        {
-            return;
-        }
-
-        var faults = await TestApiAsync("GET", "/__verify/faults", null, cancellationToken).ConfigureAwait(false);
-        foreach (var fault in (faults["faults"] as JsonArray ?? []).OfType<JsonObject>())
-        {
-            if (fault["name"]?.ToString() is { } faultName && StickyFaults.Contains(faultName) && fault["hits"] is JsonValue v && v.TryGetValue<int>(out var hits))
-            {
-                StickyFaultHits[faultName] = StickyFaultHits.GetValueOrDefault(faultName) + hits;
-            }
-        }
+        var ops = await OpsAsync(cancellationToken).ConfigureAwait(false);
+        var stat = await ops.CallObjectAsync("db.stat", new JsonObject { ["db"] = DbPathInOps }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        return stat["files"]?.ToJsonString() ?? string.Empty;
     }
 
     /// <summary>プロキシに、いまの接続をすべて切らせる。</summary>
@@ -575,42 +536,46 @@ public sealed class Lab : IAsyncDisposable
     }
 
     /// <summary>
-    /// 外からの完了待ち（custos settle、段階0の指示書 タスク7）。通信（ping/pong を除く）と DB のファイルの更新が、
-    /// quiet の間止まるまで待つ。上限の時間を過ぎたら失敗として返す。
+    /// 利用者の通信がないときの完了待ち（起動の直後、初期のスナップショットを取る前）。DB のファイルが quiet の間変わらず、
+    /// 生の通信の記録も quiet の間増えないまで待つ。利用者の通信があるときの完了待ちは、共通コアの PlatformControl.SettleAsync（ドライバの通信の動きを見る）。
     /// </summary>
-    public async Task<SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken)
+    public async Task<SettleResult> SettleIdleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var ops = await OpsAsync(cancellationToken).ConfigureAwait(false);
         var stopwatch = Stopwatch.StartNew();
         string? lastDb = null;
         var dbStableSince = stopwatch.Elapsed;
+        var rawPath = Path.Combine(State.RecordsDir, "raw.jsonl");
+        long? lastRaw = null;
+        var rawStableSince = stopwatch.Elapsed;
         var detail = string.Empty;
-        long lastSeq = 0;
         while (stopwatch.Elapsed < timeout)
         {
-            var activity = Records.Activity();
-            lastSeq = activity.LastSeq;
-            var stat = await ops.CallObjectAsync("db.stat", new JsonObject { ["db"] = DbPathInOps }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            var db = stat["files"]?.ToJsonString() ?? string.Empty;
+            var db = await DbStampAsync(cancellationToken).ConfigureAwait(false);
             if (db != lastDb)
             {
                 lastDb = db;
                 dbStableSince = stopwatch.Elapsed;
             }
 
-            var now = DateTimeOffset.UtcNow;
-            var networkQuietFor = now - activity.LastActivity;
-            var dbQuietFor = stopwatch.Elapsed - dbStableSince;
-            detail = $"通信の静止 {networkQuietFor.TotalMilliseconds:0} ms、DB の静止 {dbQuietFor.TotalMilliseconds:0} ms、処理中の要求 {activity.Inflight}";
-            if (activity.Inflight == 0 && networkQuietFor >= quiet && dbQuietFor >= quiet)
+            var raw = RawLogReader.LastSeq(rawPath);
+            if (raw != lastRaw)
             {
-                return new SettleResult(true, Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1), detail, lastSeq);
+                lastRaw = raw;
+                rawStableSince = stopwatch.Elapsed;
+            }
+
+            var dbQuietFor = stopwatch.Elapsed - dbStableSince;
+            var rawQuietFor = stopwatch.Elapsed - rawStableSince;
+            detail = $"通信の記録の静止 {rawQuietFor.TotalMilliseconds:0} ms、DB の静止 {dbQuietFor.TotalMilliseconds:0} ms";
+            if (rawQuietFor >= quiet && dbQuietFor >= quiet)
+            {
+                return new SettleResult(true, Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1), detail, lastRaw ?? 0);
             }
 
             await Task.Delay(50, cancellationToken).ConfigureAwait(false);
         }
 
-        return new SettleResult(false, Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1), "上限の時間を過ぎました：" + detail, lastSeq);
+        return new SettleResult(false, Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1), "上限の時間を過ぎました：" + detail, lastRaw ?? 0);
     }
 
     /// <summary>

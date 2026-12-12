@@ -12,6 +12,7 @@ using Custos.Web.Lab;
 using Custos.Web.Records;
 using Microsoft.Data.Sqlite;
 using Custos.Web.SocketIO.Adapter;
+using Custos.Verification;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -111,7 +112,7 @@ public sealed class D1JudgesDetect : WebItem
             missed.Add("クラッシュ検知");
         }
 
-        await lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await lab.Platform().ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var path = Write(context, "d1-positives", results);
         return missed.Count == 0
             ? Pass($"判定器はすべて既知の違反を検出しました（例外のログ、不変条件 {invariantResults.Count} 件、秘密の値の照合、送信項目の許可一覧、クラッシュ検知）", [new Evidence("陽性の確認", Rel(context, path))])
@@ -174,7 +175,7 @@ public sealed class D2NoFalsePositive : WebItem
     {
         ArgumentNullException.ThrowIfNull(context);
         var lab = LabOf(context);
-        await lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await lab.Platform().ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
         await Task.Delay(2000, cancellationToken).ConfigureAwait(false);
         var reports = await JudgeRunner.RunAsync(new JudgeContext(lab.Platform(), context.Run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
