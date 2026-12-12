@@ -32,6 +32,7 @@ public sealed class WebSocketIODriver : IDriver
     private readonly List<Fact> _facts = [];
     private readonly Dictionary<string, string> _users = new(StringComparer.Ordinal);
     private readonly HashSet<string> _stickyFaults = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _rawSessions = new(StringComparer.Ordinal);
     private readonly HashSet<long> _openRequests = [];
     private readonly HashSet<long> _parkedRequests = [];
     private DateTimeOffset _lastActivity = DateTimeOffset.MinValue;
@@ -108,10 +109,36 @@ public sealed class WebSocketIODriver : IDriver
     {
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(options);
+        var url = (options.Url ?? _context.Settings.PublicUrl).ToString();
+        if (options.Raw)
+        {
+            // 壊れた形の入力を送るための生の接続（Engine.IO のセッションを開き、既定では名前空間にもつなぐ）
+            var raw = new JsonObject
+            {
+                ["name"] = user.Name,
+                ["url"] = url,
+                ["path"] = _context.Settings.ProtocolPath,
+                ["connect_namespace"] = options.Extra?.GetValueOrDefault("connect_namespace") is not "false",
+            };
+            if (options.Transport != null)
+            {
+                raw["transport"] = options.Transport;
+            }
+
+            if (options.Headers != null)
+            {
+                raw["headers"] = ToObject(options.Headers);
+            }
+
+            var opened = await _context.UserAgents.CallAsync(user.Via, "raw.connect", raw, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false) as JsonObject ?? [];
+            _rawSessions.Add(user.Name);
+            return new OpenResult(true, opened["sid"]?.GetValue<string>(), null, opened["state"]?.ToString());
+        }
+
         var parameters = new JsonObject
         {
             ["user"] = user.Name,
-            ["url"] = _context.Settings.PublicUrl.ToString(),
+            ["url"] = url,
             ["timeout_ms"] = (long)(options.Timeout ?? TimeSpan.FromSeconds(15)).TotalMilliseconds,
             ["path"] = _context.Settings.ProtocolPath,
         };
@@ -156,14 +183,12 @@ public sealed class WebSocketIODriver : IDriver
         var timeout = input.Timeout ?? TimeSpan.FromSeconds(10);
         if (input.Raw is { } raw)
         {
-            // 壊れた形：Engine.IO の枠をそのまま送る（直さない）。いままでのファジングと同じく、送るたびに生のセッションを開く
-            var connect = new JsonObject
+            // 壊れた形：Engine.IO の枠をそのまま送る（直さない）。生の接続を開いていなければ、ここで開く
+            if (!_rawSessions.Contains(user.Name))
             {
-                ["name"] = user.Name,
-                ["url"] = _context.Settings.PublicUrl.ToString(),
-                ["path"] = _context.Settings.ProtocolPath,
-            };
-            await _context.UserAgents.CallAsync(user.Via, "raw.connect", connect, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+                await OpenAsync(user, new OpenOptions(Raw: true), cancellationToken).ConfigureAwait(false);
+            }
+
             var frame = new JsonObject { ["name"] = user.Name };
             if (raw.Text != null)
             {
@@ -211,14 +236,52 @@ public sealed class WebSocketIODriver : IDriver
             parameters["remember"] = ToObject(remember);
         }
 
-        var result = await _context.UserAgents.CallAsync(user.Via, "user.emit", parameters, timeout + TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false) as JsonObject ?? [];
+        var result = await _context.UserAgents.CallAsync(user.Via, "user.emit", parameters, timeout + TimeSpan.FromSeconds(50), cancellationToken).ConfigureAwait(false) as JsonObject ?? [];
         return new SendResult(SendStatus.Sent, null, result["ack"]?.DeepClone());
+    }
+
+    /// <inheritdoc />
+    public async Task SendConcurrentAsync(IReadOnlyList<(DriverUser User, DriverInput Input)> items, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        var list = new JsonArray();
+        foreach (var (user, input) in items)
+        {
+            if (input.Name == null || input.Payload is not JsonArray args || input.Raw != null)
+            {
+                throw new CustosException("同時に送れるのは、名前と引数の配列のある Socket.IO のイベントだけです（形を変えて送ることはしない）");
+            }
+
+            list.Add(new JsonObject { ["user"] = user.Name, ["event"] = input.Name, ["args"] = args.DeepClone() });
+        }
+
+        await _context.UserAgents.CallAsync(DriverUser.Honest, "users.emit_concurrent", new JsonObject { ["items"] = list }, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task RememberAsync(DriverUser user, string key, string value, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        await _context.UserAgents.CallAsync(user.Via, "user.remember", new JsonObject { ["user"] = user.Name, ["key"] = key, ["value"] = value }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<JsonObject> PlayBotAsync(string via, JsonObject request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return await _context.UserAgents.CallAsync(via, "bot.play", request, TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false) as JsonObject ?? [];
     }
 
     /// <inheritdoc />
     public async Task CloseAsync(DriverUser user, bool forget, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(user);
+        if (_rawSessions.Remove(user.Name))
+        {
+            await _context.UserAgents.CallAsync(user.Via, "raw.close", new JsonObject { ["name"] = user.Name }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         await _context.UserAgents.CallAsync(user.Via, forget ? "user.remove" : "user.disconnect", new JsonObject { ["user"] = user.Name }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
     }
 
@@ -319,6 +382,8 @@ public sealed class WebSocketIODriver : IDriver
             {
                 await _context.UserAgents.CallAsync(via, "users.clear", [], TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
             }
+
+            _rawSessions.Clear();
 
             long? seq = null;
             if (_context.Settings.TestApi && _stickyFaults.Count > 0)

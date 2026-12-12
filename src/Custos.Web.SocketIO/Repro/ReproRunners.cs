@@ -7,7 +7,7 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Judges;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Repro;
@@ -198,7 +198,7 @@ public sealed class TimeProber
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             await _lab.TestApiAsync("POST", "/__verify/clock", new JsonObject { ["action"] = "resume" }, cancellationToken).ConfigureAwait(false);
             var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
-            var runner = new ScenarioRunner(_lab, _run, _log);
+            var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
             var result = await runner.RunAsync(Scenario.Load(setup), cancellationToken).ConfigureAwait(false);
             if (!result.Ok)
             {
@@ -313,7 +313,7 @@ public sealed class DisruptionProber
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
             var scenario = Scenario.Load(file);
-            var result = await new ScenarioRunner(_lab, _run, _log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
+            var result = await new ScenarioRunner(_lab.Platform(), _run, _log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
             _run.WriteJson($"disruption/{name}.json", JsonNode.Parse(Json.SerializeCompact(result)));
             await _lab.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
             var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);

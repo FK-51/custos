@@ -7,7 +7,7 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Judges;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Probes;
@@ -59,7 +59,7 @@ public sealed class BotPlayRunner
         for (var game = 1; game <= games; game++)
         {
             var gameSeed = seed + game - 1;
-            var runner = new ScenarioRunner(_lab, _run, _log);
+            var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
             runner.Variables["seed"] = JsonValue.Create(gameSeed);
             runner.Variables["game"] = JsonValue.Create(game);
             var watch = System.Diagnostics.Stopwatch.StartNew();

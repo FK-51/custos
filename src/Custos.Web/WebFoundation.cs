@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Custos.Core.Adapters;
 using Custos.Core.Foundations;
 using Custos.Web.Lab;
 using Custos.Web.Wire;
@@ -106,4 +107,36 @@ public sealed class WebFoundation : IFoundation
 
     /// <inheritdoc />
     public string? SecretFlag() => _lab.SecretFlag();
+
+    /// <inheritdoc />
+    public Uri? PublicUrl => _lab.PublicUrl;
+
+    /// <inheritdoc />
+    public Task<JsonObject> ResetAsync(string snapshot, bool skipDbReplace, CancellationToken cancellationToken) => _lab.ResetAsync(snapshot, skipDbReplace, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken) => _lab.SettleAsync(quiet, timeout, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SnapshotInfo> SnapshotSaveAsync(string name, bool overwrite, CancellationToken cancellationToken) => _lab.SnapshotSaveAsync(name, overwrite, cancellationToken);
+
+    /// <inheritdoc />
+    public Task DropConnectionsAsync() => _lab.DropConnectionsAsync();
+
+    /// <inheritdoc />
+    public async Task SetFaultRulesAsync(JsonArray rules, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        var current = _lab.ReadRules();
+        current["rules"] = rules.DeepClone();
+        await _lab.WriteRulesAsync(current).ConfigureAwait(false);
+        await Task.Delay(600, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task RestartAppAsync(CancellationToken cancellationToken)
+    {
+        await _lab.Docker.RunCheckedAsync(["restart", "--timeout", "3", Containers.App(_lab.Project)], "アプリの再起動", TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
+        await _lab.WaitHealthyAsync(TimeSpan.FromMinutes(3), cancellationToken).ConfigureAwait(false);
+    }
 }

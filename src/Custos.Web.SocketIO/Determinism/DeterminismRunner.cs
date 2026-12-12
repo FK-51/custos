@@ -4,7 +4,7 @@ using Custos.Core.Config;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Verification.State;
 using Custos.Web.SocketIO.Adapter;
 
@@ -121,7 +121,7 @@ public sealed class DeterminismRunner
             await TestApiAsync("/__verify/clock", "{\"action\":\"set\",\"epoch_ms\":" + FixedClockEpochMs.ToString(CultureInfo.InvariantCulture) + "}", cancellationToken).ConfigureAwait(false);
         }
 
-        var runner = new ScenarioRunner(_lab, _run, _ => { });
+        var runner = new ScenarioRunner(_lab.Platform(), _run, _ => { });
         foreach (var pair in variables ?? new Dictionary<string, JsonNode?>(StringComparer.Ordinal))
         {
             runner.Variables[pair.Key] = pair.Value?.DeepClone();

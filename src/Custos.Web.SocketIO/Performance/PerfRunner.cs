@@ -7,7 +7,8 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Statistics.Performance;
 using Custos.Web.Lab;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Performance;
 
@@ -76,7 +77,7 @@ public static class PerfRunner
     {
         ArgumentNullException.ThrowIfNull(lab);
         var client = await lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-        var runner = new ScenarioRunner(lab, null, _ => { });
+        var runner = new ScenarioRunner(lab.Platform(), null, _ => { });
         var headers = await runner.BrowserLikeHeadersAsync(cancellationToken).ConfigureAwait(false);
         var protocol = BotProtocolLoader.Load(lab.Workspace);
         var setup = LoadSetup(lab.Workspace);

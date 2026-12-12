@@ -5,7 +5,7 @@ using Custos.Core.Conformance;
 using Custos.Core.Config;
 using Custos.Core.Util;
 using Custos.Web.Lab;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Verification.State;
 using Custos.Web.SocketIO.Adapter;
 
@@ -104,7 +104,7 @@ public sealed class B2Settle : WebItem
         var breakSettle = context.IsBroken(ComposeWriter.Breaks.ReadWithoutSettle);
         await lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var scenario = LoadScenario(context, "conformance/game-start.yaml") ?? throw new CustosException("scenarios/conformance/game-start.yaml がありません");
-        var runner = new ScenarioRunner(lab, context.Run, _ => { });
+        var runner = new ScenarioRunner(lab.Platform(), context.Run, _ => { });
         var start = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
         context.Run.WriteJson("evidence/b2-game-start.json", start);
         evidence.Add(new Evidence("対局を始めるシナリオ", "evidence/b2-game-start.json"));
@@ -151,7 +151,7 @@ public sealed class B2Settle : WebItem
                     break;
                 }
 
-                var again = await new ScenarioRunner(lab, context.Run, _ => { }).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
+                var again = await new ScenarioRunner(lab.Platform(), context.Run, _ => { }).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
                 if (!again.Ok)
                 {
                     firstFailure ??= $"{games + 1} 対局目を始められませんでした：{again.Error}";

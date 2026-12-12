@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Custos.Core.Adapters;
 using Custos.Core.Config;
 using Custos.Core.Drivers;
 using Custos.Core.Util;
@@ -72,6 +73,30 @@ public interface IFoundation
 
     /// <summary>このセッションの侵入のフラグ（なければ null）。</summary>
     string? SecretFlag();
+
+    /// <summary>利用者側から見たアプリの入口（Web なら記録用のプロキシの URL。なければ null）。</summary>
+    Uri? PublicUrl { get; }
+
+    /// <summary>
+    /// スナップショットの状態に戻す。返り値の matches が true なら、戻した状態がスナップショットと一致した。
+    /// skipDbReplace は、わざと壊す確認（B-1：DB を戻さない）。
+    /// </summary>
+    Task<JsonObject> ResetAsync(string snapshot, bool skipDbReplace, CancellationToken cancellationToken);
+
+    /// <summary>通信と状態の更新が、quiet の間止まるまで待つ（上限 timeout）。</summary>
+    Task<SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken);
+
+    /// <summary>スナップショットを取る。</summary>
+    Task<SnapshotInfo> SnapshotSaveAsync(string name, bool overwrite, CancellationToken cancellationToken);
+
+    /// <summary>利用者側の接続を、すべて切る（切断の注入）。</summary>
+    Task DropConnectionsAsync();
+
+    /// <summary>基盤で注入する異常の規則を置き換える（遅延、エラーの応答、切断、CSS の差し込み）。</summary>
+    Task SetFaultRulesAsync(JsonArray rules, CancellationToken cancellationToken);
+
+    /// <summary>アプリを再起動し、応答するまで待つ。</summary>
+    Task RestartAppAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>基盤の部品（コンテナの中の部品など）との RPC の口。</summary>

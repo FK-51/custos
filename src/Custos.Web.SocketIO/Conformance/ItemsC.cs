@@ -5,7 +5,8 @@ using Custos.Core.Conformance;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.Lab;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -49,7 +50,7 @@ public sealed class C2Screenshots : WebItem
         // 画面を変える操作（検証用リポジトリの scenarios/conformance/screen-change.yaml。なければ画面を少し動かす）
         if (LoadScenario(context, "conformance/screen-change.yaml") is { } change)
         {
-            var runner = new ScenarioRunner(lab, context.Run, _ => { });
+            var runner = new ScenarioRunner(lab.Platform(), context.Run, _ => { });
             runner.Variables["page"] = JsonValue.Create("c2");
             var result = await runner.RunAsync(change, cancellationToken).ConfigureAwait(false);
             context.Run.WriteJson("evidence/c2-screen-change.json", result);
@@ -171,7 +172,7 @@ public sealed class C4Records : WebItem
         ArgumentNullException.ThrowIfNull(context);
         var lab = LabOf(context);
         var client = await lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-        var runner = new ScenarioRunner(lab, context.Run, _ => { });
+        var runner = new ScenarioRunner(lab.Platform(), context.Run, _ => { });
         var headers = await runner.BrowserLikeHeadersAsync(cancellationToken).ConfigureAwait(false);
         var url = context.IsBroken(ComposeWriter.Breaks.BypassProxy)
             ? $"http://app:{context.Config.Environment.App.Port.ToString(CultureInfo.InvariantCulture)}"

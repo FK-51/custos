@@ -6,7 +6,8 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Web.Docker;
 using Custos.Web.Lab;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -101,7 +102,7 @@ public abstract class WebItem : IConformanceItem
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(scenario);
-        var runner = new ScenarioRunner(LabOf(context), context.Run, _ => { });
+        var runner = new ScenarioRunner(LabOf(context).Platform(), context.Run, _ => { });
         var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
         context.Run.WriteJson($"evidence/{evidenceName}.json", result);
         return result;

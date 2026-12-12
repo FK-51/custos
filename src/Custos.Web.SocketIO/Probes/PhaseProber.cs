@@ -8,7 +8,7 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Judges;
 using Custos.Web.Records;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Verification.State;
 using Custos.Web.SocketIO.Adapter;
 
@@ -126,7 +126,7 @@ public sealed class PhaseProber
     private async Task<(Dictionary<string, JsonNode?> Variables, Dictionary<string, string> Actors)> PrepareAsync(string setupPath, CancellationToken cancellationToken)
     {
         await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var runner = new ScenarioRunner(_lab, _run, _log);
+        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
         var result = await runner.RunAsync(Scenario.Load(setupPath), cancellationToken).ConfigureAwait(false);
         if (!result.Ok)
         {

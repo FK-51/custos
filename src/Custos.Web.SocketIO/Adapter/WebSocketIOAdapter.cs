@@ -15,7 +15,7 @@ using Custos.Web.Drivers;
 using Custos.Web.SocketIO.Conformance;
 using Custos.Web.Docker;
 using Custos.Web.Lab;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Verification.State;
 
 namespace Custos.Web.SocketIO.Adapter;
@@ -241,7 +241,7 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
         _adapter.Lab.ResetAsync(snapshot, skipDbReplace: false, cancellationToken);
 
     public Task<ScenarioResult> RunScenarioAsync(Run? run, Scenario scenario, CancellationToken cancellationToken) =>
-        new ScenarioRunner(_adapter.Lab, run, _adapter.Log).RunAsync(scenario, cancellationToken);
+        new ScenarioRunner(_adapter.Lab.Platform(), run, _adapter.Log).RunAsync(scenario, cancellationToken);
 
     public async Task<StateReport> ReadStateAsync(IReadOnlyList<StateKey> keys, string page, CancellationToken cancellationToken)
     {

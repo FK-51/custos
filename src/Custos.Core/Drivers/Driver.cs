@@ -31,6 +31,19 @@ public interface IDriver : IAsyncDisposable
     /// <summary>利用者（役）の接続を閉じる。forget なら、その利用者の覚えている値も捨てる。</summary>
     Task CloseAsync(DriverUser user, bool forget, CancellationToken cancellationToken);
 
+    /// <summary>複数の利用者の入力を、同時に送る（ops.concurrent。二重の処理、時間切れと着手の同時など）。入力は直さない。</summary>
+    Task SendConcurrentAsync(IReadOnlyList<(DriverUser User, DriverInput Input)> items, CancellationToken cancellationToken);
+
+    /// <summary>利用者ごとに値を覚えさせる（相手役のボットが部屋の ID などに使う）。</summary>
+    Task RememberAsync(DriverUser user, string key, string value, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// 相手役のボットを、ドライバの側で回す（ops.bot）。request は、利用者の名前（users）、ボットの約束事（protocol：検証用リポジトリの bot.yaml）、
+    /// 方針（policy）、種（seed）、手の上限（max_moves）、時間の上限（timeout_ms）など。返り値は、打った手の数（moves）、止まった理由（stop_reason）、手の記録（trace）。
+    /// via は、ボットを回す部品（<see cref="DriverUser.Honest"/> か <see cref="DriverUser.Attacker"/>）。
+    /// </summary>
+    Task<JsonObject> PlayBotAsync(string via, JsonObject request, CancellationToken cancellationToken);
+
     /// <summary>
     /// 事実の列（通し番号が since より後）。呼ばれた時点までの生の記録を、事実にしてから返す。
     /// 生の記録のうち事実にできなかった部分は、必ず <see cref="UnreadableFact"/> として含める。
@@ -162,12 +175,19 @@ public sealed record DriverUser(string Name, string Via = DriverUser.Honest)
     public const string Attacker = "attacker";
 }
 
-/// <summary>接続を開くときの指定。Transport は通信の方式（ドライバが宣言したもの）、Headers と Query は接続の要求に付けるもの。</summary>
+/// <summary>
+/// 接続を開くときの指定。Transport は通信の方式（ドライバが宣言したもの）、Headers と Query は接続の要求に付けるもの。
+/// Url は入口を変えるとき（省くと利用者側から見たアプリの入口）。Raw なら、壊れた形の入力を送るための生の接続を開く（ops.raw）。
+/// Extra はドライバごとの指定（ドライバの文書に書く）。
+/// </summary>
 public sealed record OpenOptions(
     string? Transport = null,
     IReadOnlyDictionary<string, string>? Headers = null,
     IReadOnlyDictionary<string, string>? Query = null,
-    TimeSpan? Timeout = null);
+    TimeSpan? Timeout = null,
+    Uri? Url = null,
+    bool Raw = false,
+    IReadOnlyDictionary<string, string>? Extra = null);
 
 /// <summary>接続を開いた結果。Connection はドライバの接続の識別子、AppId はアプリが付けた識別子。</summary>
 public sealed record OpenResult(bool Connected, string? Connection, string? AppId, string? Detail);

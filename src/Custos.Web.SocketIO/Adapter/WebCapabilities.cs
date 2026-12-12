@@ -17,7 +17,7 @@ using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Performance;
 using Custos.Web.SocketIO.Probes;
 using Custos.Web.SocketIO.Repro;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 
 namespace Custos.Web.SocketIO.Adapter;
 
@@ -38,7 +38,7 @@ internal sealed class WebJudging : IMachineJudging
         if (scenario != null)
         {
             baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
-            var result = await new ScenarioRunner(lab, run, _adapter.Log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
+            var result = await new ScenarioRunner(lab.Platform(), run, _adapter.Log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
             run.WriteJson("scenario.json", JsonNode.Parse(Json.SerializeCompact(result)));
             await lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         }

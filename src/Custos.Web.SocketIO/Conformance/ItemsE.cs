@@ -4,6 +4,8 @@ using System.Text.Json.Nodes;
 using Custos.Core.Conformance;
 using Custos.Core.Util;
 using Custos.Web.Lab;
+using Custos.Verification.Scenarios;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -318,7 +320,7 @@ public sealed class E4NoMarkers : WebItem
         await Task.Delay(1500, cancellationToken).ConfigureAwait(false);
         await browser.CallAsync("page.close", new JsonObject { ["page"] = "e4" }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
         var client = await lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-        var runner = new Scenarios.ScenarioRunner(lab, context.Run, _ => { });
+        var runner = new ScenarioRunner(lab.Platform(), context.Run, _ => { });
         var headers = await runner.BrowserLikeHeadersAsync(cancellationToken).ConfigureAwait(false);
         var user = "e4-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(3));
         try

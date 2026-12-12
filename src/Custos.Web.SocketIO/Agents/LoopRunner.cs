@@ -10,7 +10,7 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Probes;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Agents;
@@ -51,7 +51,7 @@ public sealed class ScriptedExplorer : IExplorer
         await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var from = _lab.Records.Activity().LastSeq;
         var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
-        var runner = new ScenarioRunner(_lab, _run, _log);
+        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
         runner.Variables["target"] = JsonValue.Create(entry?.Target ?? string.Empty);
         runner.Variables["situation"] = JsonValue.Create(entry?.Situation ?? string.Empty);
         runner.Variables["seed"] = JsonValue.Create(seed);
@@ -477,7 +477,7 @@ public sealed class HiddenRunner
     {
         await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
-        var runner = new ScenarioRunner(_lab, null, _log);
+        var runner = new ScenarioRunner(_lab.Platform(), null, _log);
         foreach (var pair in variables)
         {
             runner.Variables[pair.Key] = pair.Value;

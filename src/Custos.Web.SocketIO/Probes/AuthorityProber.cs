@@ -6,7 +6,7 @@ using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Verification.State;
 using Custos.Web.SocketIO.Adapter;
 
@@ -77,7 +77,7 @@ public sealed class AuthorityProber
         foreach (var name in events)
         {
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            var runner = new ScenarioRunner(_lab, _run, _log);
+            var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
             var prepared = await runner.RunAsync(Scenario.Load(context), cancellationToken).ConfigureAwait(false);
             if (!prepared.Ok)
             {

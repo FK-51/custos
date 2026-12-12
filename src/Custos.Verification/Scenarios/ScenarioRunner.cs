@@ -2,21 +2,25 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Core.Drivers;
+using Custos.Core.Facts;
+using Custos.Core.Foundations;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Web.Docker;
 using Custos.Verification.State;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Scenarios;
+namespace Custos.Verification.Scenarios;
 
 /// <summary>
-/// シナリオを検証環境で実行する。利用者の操作はスクリプトクライアントとブラウザで行い、管理側の操作（完了待ち、リセット）は Lab で行う。
+/// シナリオを検証環境で実行する。利用者の操作（接続、送信、ボット、壊れた形、切断）はドライバの契約で行い、
+/// 画面の操作、DB の問い合わせ、管理側の操作（完了待ち、リセット、スナップショット、異常の注入、再起動）は基盤で行う。
+/// 「届くまで待つ」と「誰の手番か」は、ドライバの事実（その利用者あての送受信）で判断する（クライアントが受け取ったものは読まない）。
 /// </summary>
 public sealed class ScenarioRunner
 {
-    private readonly Lab.Lab _lab;
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(50);
+    private readonly IPlatform _platform;
     private readonly Run? _run;
     private readonly Action<string> _log;
     private readonly Dictionary<string, JsonNode?> _variables = new(StringComparer.Ordinal);
@@ -31,14 +35,17 @@ public sealed class ScenarioRunner
     public static string DefaultTransport { get; } = Environment.GetEnvironmentVariable("CUSTOS_CLIENT_TRANSPORT") ?? "upgrade";
 
     /// <summary>作る。run を渡すと、スクリーンショットなどの証拠をそこに書く。</summary>
-    public ScenarioRunner(Lab.Lab lab, Run? run, Action<string> log)
+    public ScenarioRunner(IPlatform platform, Run? run, Action<string> log)
     {
-        _lab = lab;
+        ArgumentNullException.ThrowIfNull(platform);
+        _platform = platform;
         _run = run;
         _log = log;
         _variables["run"] = JsonValue.Create(Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3)));
-        _variables["public_url"] = JsonValue.Create(lab.PublicUrl.ToString().TrimEnd('/'));
+        _variables["public_url"] = JsonValue.Create(PublicUrl.ToString().TrimEnd('/'));
     }
+
+    private Uri PublicUrl => _platform.Foundation.PublicUrl ?? throw new CustosException("利用者側から見たアプリの入口がありません");
 
     /// <summary>変数。</summary>
     public IDictionary<string, JsonNode?> Variables => _variables;
@@ -50,22 +57,22 @@ public sealed class ScenarioRunner
     {
         if (_userAgent == null)
         {
-            var cache = Path.Combine(_lab.Workspace.ComposeDir, _lab.Project, "user-agent.txt");
+            var cache = Path.Combine(_platform.Workspace.ComposeDir, _platform.Config.Environment.Project, "user-agent.txt");
             if (File.Exists(cache))
             {
                 _userAgent = File.ReadAllText(cache).Trim();
             }
             else
             {
-                var browser = await _lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
+                var browser = await _platform.Foundation.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
                 var info = await browser.CallObjectAsync("browser.info", [], TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
                 _userAgent = info["user_agent"]?.GetValue<string>() ?? "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
-                Directory.CreateDirectory(Path.GetDirectoryName(cache) ?? _lab.Workspace.ComposeDir);
+                Directory.CreateDirectory(Path.GetDirectoryName(cache) ?? _platform.Workspace.ComposeDir);
                 File.WriteAllText(cache, _userAgent);
             }
         }
 
-        var origin = _lab.PublicUrl.GetLeftPart(UriPartial.Authority);
+        var origin = PublicUrl.GetLeftPart(UriPartial.Authority);
         return new JsonObject
         {
             ["User-Agent"] = _userAgent,
@@ -115,16 +122,31 @@ public sealed class ScenarioRunner
         return new ScenarioResult(scenario.Name, error == null, error, results, variables, Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1));
     }
 
-    private async Task<AgentSession> AgentForAsync(string user, string? via, CancellationToken cancellationToken)
+    /// <summary>利用者（シナリオの via：attacker なら攻撃役の部品、ほかは正直な利用者の部品。一度決めたら覚える）。</summary>
+    private DriverUser UserFor(string user, string? via)
     {
         var target = via ?? (_userVia.TryGetValue(user, out var known) ? known : "client");
         _userVia[user] = target;
-        return target switch
-        {
-            "attacker" => await _lab.AttackerAsync(1, cancellationToken).ConfigureAwait(false),
-            _ => await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false),
-        };
+        return new DriverUser(user, target == "attacker" ? DriverUser.Attacker : DriverUser.Honest);
     }
+
+    /// <summary>いまの最後の事実の通し番号。</summary>
+    private long LastFactSeq()
+    {
+        var facts = _platform.Driver.Facts(0);
+        return facts.Count == 0 ? 0 : facts[^1].Seq;
+    }
+
+    private static Dictionary<string, string> ToStrings(JsonObject headers) =>
+        headers.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value is JsonValue v && v.TryGetValue<string>(out var text) ? text : p.Value?.ToJsonString() ?? string.Empty, StringComparer.Ordinal);
+
+    private static JsonObject EventJson(MessageFact message) => new()
+    {
+        ["seq"] = message.Seq,
+        ["ts"] = message.At.ToString("O", CultureInfo.InvariantCulture),
+        ["event"] = message.Name,
+        ["args"] = message.Payload?.DeepClone(),
+    };
 
     private async Task<(bool Ok, string Detail, JsonNode? Data)> ExecuteAsync(string kind, JsonObject args, CancellationToken cancellationToken)
     {
@@ -134,7 +156,7 @@ public sealed class ScenarioRunner
             case "reconnect":
                 {
                     var user = Str(args, "user");
-                    var agent = await AgentForAsync(user, OptStr(args, "via"), cancellationToken).ConfigureAwait(false);
+                    var driverUser = UserFor(user, OptStr(args, "via"));
                     var headers = await BrowserLikeHeadersAsync(cancellationToken).ConfigureAwait(false);
                     if (args["headers"] is JsonObject extra)
                     {
@@ -144,39 +166,35 @@ public sealed class ScenarioRunner
                         }
                     }
 
-                    var url = OptStr(args, "url") ?? _lab.PublicUrl.ToString();
-                    var result = await agent.CallObjectAsync("user.connect", new JsonObject
-                    {
-                        ["user"] = user,
-                        ["url"] = url,
-                        ["transport"] = OptStr(args, "transport") ?? DefaultTransport,
-                        ["headers"] = headers,
-                        ["path"] = _lab.Config.Environment.App.SocketIoPath,
-                    }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-                    _cursors[user] = 0;
+                    var url = OptStr(args, "url") is { } given ? new Uri(given) : null;
+
+                    // 届くまで待つ（wait）の起点：この接続より後に届いたものだけを見る（いままでのクライアントの受け取りの記録と同じ）
+                    _cursors[user] = LastFactSeq();
+                    var result = await _platform.Driver.OpenAsync(driverUser, new OpenOptions(Transport: OptStr(args, "transport") ?? DefaultTransport, Headers: ToStrings(headers), Url: url, Timeout: TimeSpan.FromSeconds(15)), cancellationToken).ConfigureAwait(false);
                     if (OptStr(args, "save_socket_id") is { } name)
                     {
-                        _variables[name] = result["socket_id"]?.DeepClone();
+                        _variables[name] = result.AppId == null ? null : JsonValue.Create(result.AppId);
                     }
 
-                    return (true, $"{user} が接続しました（{result["socket_id"]}）", result);
+                    var data = new JsonObject { ["user"] = user, ["socket_id"] = result.AppId, ["connected"] = result.Connected };
+                    return (true, $"{user} が接続しました（{result.AppId}）", data);
                 }
 
             case "emit":
                 {
                     var user = Str(args, "user");
-                    var agent = await AgentForAsync(user, OptStr(args, "via"), cancellationToken).ConfigureAwait(false);
+                    var driverUser = UserFor(user, OptStr(args, "via"));
                     var ack = args["ack"]?.GetValue<bool>() == true || args["save"] != null;
-                    var result = await agent.CallObjectAsync("user.emit", new JsonObject
+                    var remember = args["remember"] is JsonObject r ? ToStrings(r) : null;
+                    var timeout = TimeSpan.FromMilliseconds(args["timeout_ms"]?.GetValue<long>() ?? 10000);
+                    var input = new DriverInput(ack ? MessageChannel.Request : MessageChannel.Event, Str(args, "event"), args["args"]?.DeepClone() ?? new JsonArray(), Remember: remember, Timeout: timeout);
+                    var result = await _platform.Driver.SendAsync(driverUser, input, cancellationToken).ConfigureAwait(false);
+                    if (result.Status != SendStatus.Sent)
                     {
-                        ["user"] = user,
-                        ["event"] = Str(args, "event"),
-                        ["args"] = args["args"]?.DeepClone() ?? new JsonArray(),
-                        ["ack"] = ack,
-                        ["timeout_ms"] = args["timeout_ms"]?.DeepClone() ?? 10000,
-                        ["remember"] = args["remember"]?.DeepClone(),
-                    }, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
-                    if (args["save"] is JsonObject save && result["ack"] is JsonArray ackArgs)
+                        return (false, $"{user} → {Str(args, "event")}：送れません（{result.Reason}）", null);
+                    }
+
+                    if (args["save"] is JsonObject save && result.Reply is JsonArray ackArgs)
                     {
                         foreach (var pair in save)
                         {
@@ -185,64 +203,77 @@ public sealed class ScenarioRunner
                         }
                     }
 
-                    return (true, $"{user} → {Str(args, "event")}", result["ack"]?.DeepClone());
+                    return (true, $"{user} → {Str(args, "event")}", result.Reply?.DeepClone());
                 }
 
             case "emit_concurrent":
                 {
                     var items = args["items"] as JsonArray ?? [];
-                    var agent = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-                    await agent.CallAsync("users.emit_concurrent", new JsonObject { ["items"] = items.DeepClone() }, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
+                    var list = items.OfType<JsonObject>()
+                        .Select(item => (new DriverUser(Str(item, "user")), new DriverInput(MessageChannel.Event, Str(item, "event"), item["args"]?.DeepClone() ?? new JsonArray())))
+                        .ToList();
+                    await _platform.Driver.SendConcurrentAsync(list, cancellationToken).ConfigureAwait(false);
                     return (true, $"{items.Count} 件を同時に送りました", null);
                 }
 
             case "remember":
                 {
                     var user = Str(args, "user");
-                    var agent = await AgentForAsync(user, OptStr(args, "via"), cancellationToken).ConfigureAwait(false);
+                    var driverUser = UserFor(user, OptStr(args, "via"));
                     var value = args["value"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : args["value"]?.ToJsonString() ?? string.Empty;
-                    await agent.CallAsync("user.remember", new JsonObject { ["user"] = user, ["key"] = Str(args, "key"), ["value"] = value }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+                    await _platform.Driver.RememberAsync(driverUser, Str(args, "key"), value, cancellationToken).ConfigureAwait(false);
                     return (true, $"{user} に {Str(args, "key")} を覚えさせました", null);
                 }
 
             case "wait":
                 {
                     var user = Str(args, "user");
-                    var agent = await AgentForAsync(user, OptStr(args, "via"), cancellationToken).ConfigureAwait(false);
+                    UserFor(user, OptStr(args, "via"));
                     var since = args["since"]?.GetValue<long>() ?? _cursors.GetValueOrDefault(user);
-                    var result = await agent.CallObjectAsync("user.wait", new JsonObject
+                    var eventName = OptStr(args, "event");
+                    var matchPath = OptStr(args, "match_path");
+                    var matchValue = args["match_value"];
+                    var deadline = Stopwatch.StartNew();
+                    var timeout = TimeSpan.FromMilliseconds(args["timeout_ms"]?.GetValue<long>() ?? 10000);
+                    MessageFact? found = null;
+                    while (true)
                     {
-                        ["user"] = user,
-                        ["event"] = OptStr(args, "event"),
-                        ["since"] = since,
-                        ["timeout_ms"] = args["timeout_ms"]?.DeepClone() ?? 10000,
-                        ["match_path"] = args["match_path"]?.DeepClone(),
-                        ["match_value"] = args["match_value"]?.DeepClone(),
-                    }, TimeSpan.FromSeconds(120), cancellationToken).ConfigureAwait(false);
-                    var found = result["found"]?.GetValue<bool>() == true;
-                    if (found && result["event"] is JsonObject received)
+                        // その利用者あてに、起点より後に届いた知らせ（名前、中身の路と値が合うもの）
+                        found = _platform.Driver.Facts(since).Messages().FirstOrDefault(m =>
+                            m.Direction == MessageDirection.FromApp && m.User == user && m.IsNamed()
+                            && (eventName == null || m.Name == eventName)
+                            && (matchPath == null || (Json.SelectPath(m.Payload, matchPath) is { Count: > 0 } values && FactJson.Same(values[0], matchValue))));
+                        if (found != null || deadline.Elapsed >= timeout)
+                        {
+                            break;
+                        }
+
+                        await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (found != null)
                     {
-                        _cursors[user] = received["seq"]?.GetValue<long>() ?? since;
+                        _cursors[user] = found.Seq;
                         if (args["save"] is JsonObject save)
                         {
                             foreach (var pair in save)
                             {
-                                var values = Json.SelectPath(received["args"], pair.Value?.GetValue<string>() ?? "$");
+                                var values = Json.SelectPath(found.Payload, pair.Value?.GetValue<string>() ?? "$");
                                 _variables[pair.Key] = values.Count > 0 ? values[0]?.DeepClone() : null;
                             }
                         }
                     }
 
                     var optional = args["optional"]?.GetValue<bool>() == true;
-                    return (found || optional, found ? $"{user} が {OptStr(args, "event")} を受け取りました" : $"{user} に {OptStr(args, "event")} が届きませんでした", result["event"]?.DeepClone());
+                    return (found != null || optional, found != null ? $"{user} が {eventName} を受け取りました" : $"{user} に {eventName} が届きませんでした", found == null ? null : EventJson(found));
                 }
 
             case "bot":
                 {
                     var users = (args["users"] as JsonArray ?? []).Select(u => u?.GetValue<string>() ?? string.Empty).ToList();
-                    var agent = await AgentForAsync(users.FirstOrDefault() ?? "bot", OptStr(args, "via"), cancellationToken).ConfigureAwait(false);
-                    var protocol = BotProtocolLoader.Load(_lab.Workspace);
-                    var result = await agent.CallObjectAsync("bot.play", new JsonObject
+                    var via = UserFor(users.FirstOrDefault() ?? "bot", OptStr(args, "via")).Via;
+                    var protocol = BotProtocolLoader.Load(_platform.Workspace);
+                    var result = await _platform.Driver.PlayBotAsync(via, new JsonObject
                     {
                         ["users"] = new JsonArray(users.Select(u => (JsonNode?)JsonValue.Create(u)).ToArray()),
                         ["protocol"] = protocol,
@@ -253,7 +284,7 @@ public sealed class ScenarioRunner
                         ["think_ms"] = args["think_ms"]?.DeepClone() ?? 0,
                         ["stall_ms"] = args["stall_ms"]?.DeepClone() ?? 0,
                         ["prefer"] = args["prefer"]?.DeepClone(),
-                    }, TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
+                    }, cancellationToken).ConfigureAwait(false);
                     if (OptStr(args, "save") is { } name)
                     {
                         _variables[name] = result.DeepClone();
@@ -267,7 +298,7 @@ public sealed class ScenarioRunner
 
             case "settle":
                 {
-                    var result = await _lab.SettleAsync(
+                    var result = await _platform.Foundation.SettleAsync(
                         TimeSpan.FromMilliseconds(args["quiet_ms"]?.GetValue<long>() ?? 500),
                         TimeSpan.FromMilliseconds(args["timeout_ms"]?.GetValue<long>() ?? 15000),
                         cancellationToken).ConfigureAwait(false);
@@ -284,37 +315,35 @@ public sealed class ScenarioRunner
             case "disconnect":
                 {
                     var user = Str(args, "user");
-                    var agent = await AgentForAsync(user, OptStr(args, "via"), cancellationToken).ConfigureAwait(false);
-                    await agent.CallAsync("user.disconnect", new JsonObject { ["user"] = user }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+                    await _platform.Driver.CloseAsync(UserFor(user, OptStr(args, "via")), forget: false, cancellationToken).ConfigureAwait(false);
                     return (true, $"{user} が切断しました", null);
                 }
 
             case "raw_connect":
                 {
-                    var agent = await _lab.AttackerAsync(1, cancellationToken).ConfigureAwait(false);
                     var headers = await BrowserLikeHeadersAsync(cancellationToken).ConfigureAwait(false);
-                    var result = await agent.CallObjectAsync("raw.connect", new JsonObject { ["name"] = Str(args, "name"), ["url"] = _lab.PublicUrl.ToString(), ["headers"] = headers, ["connect_namespace"] = args["connect_namespace"]?.DeepClone() ?? true, ["transport"] = OptStr(args, "transport") ?? DefaultTransport, ["path"] = _lab.Config.Environment.App.SocketIoPath }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-                    return (true, $"生のクライアント {Str(args, "name")} が接続しました", result);
+                    var extra = new Dictionary<string, string>(StringComparer.Ordinal) { ["connect_namespace"] = args["connect_namespace"]?.GetValue<bool>() == false ? "false" : "true" };
+                    var result = await _platform.Driver.OpenAsync(new DriverUser(Str(args, "name"), DriverUser.Attacker), new OpenOptions(Transport: OptStr(args, "transport") ?? DefaultTransport, Headers: ToStrings(headers), Raw: true, Extra: extra), cancellationToken).ConfigureAwait(false);
+                    return (true, $"生のクライアント {Str(args, "name")} が接続しました", new JsonObject { ["sid"] = result.Connection, ["state"] = result.Detail });
                 }
 
             case "raw_send":
                 {
-                    var agent = await _lab.AttackerAsync(1, cancellationToken).ConfigureAwait(false);
-                    await agent.CallAsync("raw.send", new JsonObject { ["name"] = Str(args, "name"), ["text"] = OptStr(args, "text"), ["binary_b64"] = OptStr(args, "binary_b64") }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-                    return (true, "送りました", null);
+                    var raw = new DriverRawInput(OptStr(args, "text"), OptStr(args, "binary_b64"));
+                    var result = await _platform.Driver.SendAsync(new DriverUser(Str(args, "name"), DriverUser.Attacker), new DriverInput(MessageChannel.Frame, null, null, Raw: raw), cancellationToken).ConfigureAwait(false);
+                    return (result.Status == SendStatus.Sent, result.Status == SendStatus.Sent ? "送りました" : "送れません：" + result.Reason, null);
                 }
 
             case "raw_close":
                 {
-                    var agent = await _lab.AttackerAsync(1, cancellationToken).ConfigureAwait(false);
-                    await agent.CallAsync("raw.close", new JsonObject { ["name"] = Str(args, "name") }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+                    await _platform.Driver.CloseAsync(new DriverUser(Str(args, "name"), DriverUser.Attacker), forget: false, cancellationToken).ConfigureAwait(false);
                     return (true, "閉じました", null);
                 }
 
             case "browser_open":
                 {
-                    var browser = await _lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
-                    var result = await browser.CallObjectAsync("page.open", new JsonObject { ["page"] = OptStr(args, "page") ?? "main", ["url"] = OptStr(args, "url") ?? _lab.PublicUrl.ToString() }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+                    var browser = await _platform.Foundation.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
+                    var result = await browser.CallObjectAsync("page.open", new JsonObject { ["page"] = OptStr(args, "page") ?? "main", ["url"] = OptStr(args, "url") ?? PublicUrl.ToString() }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
                     return (true, $"画面を開きました（{result["url"]}）", result);
                 }
 
@@ -324,7 +353,7 @@ public sealed class ScenarioRunner
             case "browser_read":
             case "browser_eval":
                 {
-                    var browser = await _lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
+                    var browser = await _platform.Foundation.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
                     var method = kind switch
                     {
                         "browser_fill" => "page.fill",
@@ -348,7 +377,7 @@ public sealed class ScenarioRunner
 
             case "browser_screenshot":
                 {
-                    var browser = await _lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
+                    var browser = await _platform.Foundation.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
                     var result = await browser.CallObjectAsync("page.screenshot", new JsonObject { ["page"] = OptStr(args, "page") ?? "main" }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
                     var bytes = Convert.FromBase64String(result["png_b64"]?.GetValue<string>() ?? string.Empty);
                     var name = OptStr(args, "name") ?? "screenshot-" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
@@ -371,7 +400,7 @@ public sealed class ScenarioRunner
 
             case "include":
                 {
-                    var file = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", Str(args, "file"));
+                    var file = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", Str(args, "file"));
                     var inner = Scenario.Load(file);
                     var result = await RunAsync(inner, cancellationToken).ConfigureAwait(false);
                     return (result.Ok, result.Error ?? $"{inner.Name} を実行しました", null);
@@ -379,47 +408,38 @@ public sealed class ScenarioRunner
 
             case "reset":
                 {
-                    var result = await _lab.ResetAsync(OptStr(args, "snapshot") ?? "initial", false, cancellationToken).ConfigureAwait(false);
+                    var result = await _platform.Foundation.ResetAsync(OptStr(args, "snapshot") ?? "initial", false, cancellationToken).ConfigureAwait(false);
                     _cursors.Clear();
                     return (result["matches"]?.GetValue<bool>() == true, result.ToJsonString(), result);
                 }
 
             case "snapshot":
                 {
-                    var info = await _lab.SnapshotSaveAsync(Str(args, "name"), true, cancellationToken).ConfigureAwait(false);
+                    var info = await _platform.Foundation.SnapshotSaveAsync(Str(args, "name"), true, cancellationToken).ConfigureAwait(false);
                     return (true, $"スナップショット {info.Name}", null);
                 }
 
             case "drop_connections":
-                await _lab.DropConnectionsAsync().ConfigureAwait(false);
+                await _platform.Foundation.DropConnectionsAsync().ConfigureAwait(false);
                 return (true, "プロキシで接続を切りました", null);
 
             case "fault":
                 {
-                    var rules = _lab.ReadRules();
-                    rules["rules"] = args["rules"]?.DeepClone() ?? new JsonArray();
-                    await _lab.WriteRulesAsync(rules).ConfigureAwait(false);
-                    await Task.Delay(600, cancellationToken).ConfigureAwait(false);
+                    await _platform.Foundation.SetFaultRulesAsync(args["rules"] as JsonArray ?? [], cancellationToken).ConfigureAwait(false);
                     return (true, "プロキシの規則を変えました", null);
                 }
 
             case "restart_app":
                 {
-                    await _lab.Docker.RunCheckedAsync(["restart", "--timeout", "3", Lab.Containers.App(_lab.Project)], "アプリの再起動", TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);
-                    await _lab.WaitHealthyAsync(TimeSpan.FromMinutes(3), cancellationToken).ConfigureAwait(false);
+                    await _platform.Foundation.RestartAppAsync(cancellationToken).ConfigureAwait(false);
                     return (true, "アプリを再起動しました", null);
                 }
 
             case "clock":
                 {
-                    var ops = await _lab.OpsAsync(cancellationToken).ConfigureAwait(false);
-                    var result = await ops.CallObjectAsync("http.request", new JsonObject
-                    {
-                        ["url"] = $"http://app:{_lab.Config.App.TestApiPort.ToString(CultureInfo.InvariantCulture)}/__verify/clock",
-                        ["method"] = "POST",
-                        ["body"] = args.ToJsonString(),
-                    }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-                    return (result["status"]?.GetValue<int>() == 200, result["body"]?.GetValue<string>() ?? string.Empty, result);
+                    var command = new ClockCommand(Str(args, "action"), args["ms"]?.GetValue<long>(), args["epoch_ms"]?.GetValue<long>());
+                    var result = await _platform.Driver.ClockAsync(command, cancellationToken).ConfigureAwait(false);
+                    return (result.Ok, result.Data?.ToJsonString() ?? result.Detail ?? string.Empty, result.Data?.DeepClone());
                 }
 
             case "whose_turn":
@@ -427,19 +447,20 @@ public sealed class ScenarioRunner
                     // 選択を求められている利用者を探す（最後に届いたイベントが、bot.yaml の choice_event である人）。
                     // save_current と save_other に、選択する人とそれ以外の人を入れる（局面の準備で、送り手の種類を決めるのに使う）
                     var users = (args["users"] as JsonArray ?? []).Select(u => u?.GetValue<string>() ?? string.Empty).ToList();
-                    var choiceEvent = BotProtocolLoader.Load(_lab.Workspace)["choice_event"]?.GetValue<string>() ?? string.Empty;
+                    var choiceEvent = BotProtocolLoader.Load(_platform.Workspace)["choice_event"]?.GetValue<string>() ?? string.Empty;
                     var deadline = DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(args["timeout_ms"]?.GetValue<long>() ?? 15000);
                     while (DateTimeOffset.UtcNow < deadline)
                     {
                         var choosers = new List<string>();
+                        var messages = _platform.Driver.Facts(0).Messages().Where(m => m.IsNamed()).ToList();
                         foreach (var user in users)
                         {
-                            var agent = await AgentForAsync(user, OptStr(args, "via"), cancellationToken).ConfigureAwait(false);
-                            // まだ答えていない選択の要求がある人（最後に送った後に、選択の要求が届いている人）
-                            var info = await agent.CallObjectAsync("user.info", new JsonObject { ["user"] = user }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-                            var lastEmit = info["last_emit_seq"]?.GetValue<long>() ?? 0;
-                            var events = await agent.CallObjectAsync("user.events", new JsonObject { ["user"] = user, ["since"] = lastEmit }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-                            if ((events["events"] as JsonArray ?? []).OfType<JsonObject>().Any(e => e["event"]?.GetValue<string>() == choiceEvent))
+                            UserFor(user, OptStr(args, "via"));
+
+                            // まだ答えていない選択の要求がある人（最後に送った後に、選択の要求が届いている人）。起点は接続したときより後
+                            var from = _cursors.GetValueOrDefault(user);
+                            var lastEmit = messages.Where(m => m.Seq > from && m.Direction == MessageDirection.ToApp && m.User == user).Select(m => m.Seq).DefaultIfEmpty(from).Max();
+                            if (messages.Any(m => m.Seq > lastEmit && m.Direction == MessageDirection.FromApp && m.User == user && m.Name == choiceEvent))
                             {
                                 choosers.Add(user);
                             }
@@ -462,7 +483,7 @@ public sealed class ScenarioRunner
             case "query":
                 {
                     // 管理側からの読み取り専用の問い合わせ（フレームワークのシナリオだけで使う。探索AIのレポートには使わせない）
-                    var result = await _lab.QueryAsync(Str(args, "sql"), cancellationToken).ConfigureAwait(false);
+                    var result = await _platform.Foundation.QueryAsync(Str(args, "sql"), cancellationToken).ConfigureAwait(false);
                     var rows = result["rows"] as JsonArray ?? [];
                     if (args["save"] is JsonObject save)
                     {
@@ -511,13 +532,13 @@ public sealed class ScenarioRunner
     private async Task<(bool Ok, string Detail, JsonNode? Data)> ExpectAsync(JsonObject args, CancellationToken cancellationToken)
     {
         var keyName = Str(args, "state");
-        if (!_lab.Config.State.Keys.TryGetValue(keyName, out var key))
+        if (!_platform.Config.State.Keys.TryGetValue(keyName, out var key))
         {
             return (false, $"state.yaml にないキーです：{keyName}", null);
         }
 
-        var reader = new StateReader(_lab.Platform());
-        AgentSession? browser = key.Source is DomSource ? await _lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false) : null;
+        var reader = new StateReader(_platform);
+        IAgentSession? browser = key.Source is DomSource ? await _platform.Foundation.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false) : null;
         var results = await reader.ReadAsync([key], browser, OptStr(args, "page") ?? "main", cancellationToken).ConfigureAwait(false);
         var result = results[0];
         if (!result.Ok)

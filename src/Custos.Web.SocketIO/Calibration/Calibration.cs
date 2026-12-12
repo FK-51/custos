@@ -9,7 +9,7 @@ using Custos.Core.Util;
 using Custos.Statistics;
 using Custos.Verification.Judges;
 using Custos.Web.Lab;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Verification.State;
 using Custos.Web.SocketIO.Adapter;
 

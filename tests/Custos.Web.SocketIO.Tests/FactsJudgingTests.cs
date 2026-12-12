@@ -165,5 +165,19 @@ public sealed class FactsJudgingTests
         public Task<IAgentSession> BrowserAsync(int index, bool automationUserAgent, CancellationToken cancellationToken) => throw new InvalidOperationException("ブラウザはない");
 
         public string? SecretFlag() => null;
+
+        public Uri? PublicUrl => new("http://play.example.com:8080/");
+
+        public Task<JsonObject> ResetAsync(string snapshot, bool skipDbReplace, CancellationToken cancellationToken) => throw new InvalidOperationException("リセットはない");
+
+        public Task<Custos.Core.Adapters.SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken) => Task.FromResult(new Custos.Core.Adapters.SettleResult(true, 0, "test", 0));
+
+        public Task<Custos.Core.Adapters.SnapshotInfo> SnapshotSaveAsync(string name, bool overwrite, CancellationToken cancellationToken) => throw new InvalidOperationException("スナップショットはない");
+
+        public Task DropConnectionsAsync() => Task.CompletedTask;
+
+        public Task SetFaultRulesAsync(JsonArray rules, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task RestartAppAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

@@ -9,7 +9,7 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Verification.Judges;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Web.SocketIO.Adapter;
 using Custos.Verification.State;
 
@@ -88,7 +88,7 @@ public sealed class SecurityProber
 
         await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var scenario = Scenario.Load(path);
-        var runner = new ScenarioRunner(_lab, _run, _log);
+        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
         for (var i = 0; i < count; i++)
         {
             runner.Variables["user"] = JsonValue.Create($"tok{i.ToString(CultureInfo.InvariantCulture)}");
@@ -165,7 +165,7 @@ public sealed class SecurityProber
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var schemaBefore = await SchemaAsync(cancellationToken).ConfigureAwait(false);
             var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
-            var runner = new ScenarioRunner(_lab, _run, _log);
+            var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
             runner.Variables["payload"] = JsonValue.Create(payload);
             runner.Variables["marker"] = JsonValue.Create(marker);
             var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
@@ -260,7 +260,7 @@ public sealed class SecurityProber
 
         // 作り替えの間だけ：この検査はまだいままでの記録（events.jsonl）を読むので、起点もいままでの記録の通し番号で取る
         var legacyStart = _lab.Records.Activity().LastSeq;
-        var runner = new ScenarioRunner(_lab, _run, _log);
+        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
         var result = await runner.RunAsync(Scenario.Load(path), cancellationToken).ConfigureAwait(false);
         await _lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         _run.WriteJson(HijackScenarioFile, JsonNode.Parse(Json.SerializeCompact(result)));

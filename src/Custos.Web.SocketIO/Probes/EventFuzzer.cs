@@ -8,7 +8,7 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Verification.Judges;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Scenarios;
 using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Probes;
@@ -197,7 +197,7 @@ public sealed class EventFuzzer
     private async Task<Dictionary<string, JsonNode?>> PrepareAsync(CancellationToken cancellationToken)
     {
         var path = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "fuzz", "context.yaml");
-        var runner = new ScenarioRunner(_lab, _run, _log);
+        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
         if (File.Exists(path))
         {
             var result = await runner.RunAsync(Scenario.Load(path), cancellationToken).ConfigureAwait(false);
