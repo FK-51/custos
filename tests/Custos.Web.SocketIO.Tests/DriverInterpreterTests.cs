@@ -33,6 +33,24 @@ public sealed class DriverInterpreterTests
     }
 
     [Fact]
+    public void TheClientScriptUnderTheProtocolPathIsNotReadAsPolling()
+    {
+        // プロトコルの経路の下に置かれたクライアントのスクリプトは、Engine.IO の要求（EIO の付いたもの）ではない
+        var interpreter = new SocketIOInterpreter(["/socket.io/"], _ => null);
+        var at = DateTimeOffset.Parse("2026-01-01T00:00:00Z", CultureInfo.InvariantCulture);
+        var script = Encoding.UTF8.GetBytes("/*! Socket.IO v4.8.1 */!function(t,e){\"object\"==typeof exports}(this,function(){});");
+        var records = new[]
+        {
+            new WebRawRecord { Seq = 1, Ts = at, Type = RawRecordTypes.ConnOpen, Conn = 1, Client = "172.18.0.5" },
+            new WebRawRecord { Seq = 2, Ts = at, Type = RawRecordTypes.HttpRequest, Conn = 1, Client = "172.18.0.5", Method = "GET", Target = "/socket.io/socket.io.js" },
+            new WebRawRecord { Seq = 3, Ts = at, Type = RawRecordTypes.HttpResponse, Conn = 1, Client = "172.18.0.5", Status = 200, RequestSeq = 2, BodyB64 = Convert.ToBase64String(script), BodyKept = true },
+        };
+        var facts = records.SelectMany(interpreter.Feed).ToList();
+        Assert.DoesNotContain(facts, f => f is UnreadableFact);
+        Assert.DoesNotContain(facts, f => f is MessageFact);
+    }
+
+    [Fact]
     public void FactsCarryUsersTransportsAndOrigins()
     {
         var traffic = Scenario();

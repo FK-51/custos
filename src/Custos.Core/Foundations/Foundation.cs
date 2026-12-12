@@ -236,8 +236,11 @@ public sealed record ProfileReadings(string Cgroup, string Tc);
 /// 検証環境の起動の指定。Build はビルドの種類（test：テスト用ビルド）、AppSource はアプリの複製の場所（null なら対象アプリのリポジトリ）、
 /// Kit は適合キットの題材を動かすときだけの設定（真実の記録の置き場所、題材の制御の口、題材に渡す環境変数）。
 /// </summary>
-/// <summary>生の通信の記録の1件の目録。Kind は記録の種類（Web は http_request、http_response、ws_message）、Bytes は中身のバイト数。</summary>
-public sealed record TrafficRecordInfo(long Seq, DateTimeOffset At, string Kind, long Bytes);
+/// <summary>
+/// 生の通信の記録の1件の目録。Kind は記録の種類（Web は http_request、http_response、ws_message）、Bytes は中身のバイト数、
+/// Method は要求の方法（応答なら、対応する要求の方法）、ContentType は中身の種類（HTTP の Content-Type。分からなければ null）。
+/// </summary>
+public sealed record TrafficRecordInfo(long Seq, DateTimeOffset At, string Kind, long Bytes, string? Method = null, string? ContentType = null);
 
 /// <summary>完了待ちが返ったときの記録。LastRawSeq は返ったときの生の通信の記録の通し番号。</summary>
 public sealed record SettleNote(DateTimeOffset At, long LastRawSeq, bool Settled);

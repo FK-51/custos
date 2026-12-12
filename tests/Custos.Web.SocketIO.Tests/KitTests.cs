@@ -397,6 +397,32 @@ public sealed class AdapterCoverageTests
     }
 
     [Fact]
+    public void ContentFreeRecordsStaticAssetsAndReactionsToTheNextActionDoNotCount()
+    {
+        var t0 = DateTimeOffset.Parse("2026-01-01T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+        var index = new List<TrafficRecordInfo>
+        {
+            new(1, t0, "http_request", 0, "GET"),
+            new(2, t0, "http_response", 50000, "GET", "application/javascript"),
+            new(3, t0, "ws_message", 10),
+            new(4, t0.AddMilliseconds(150), "ws_message", 10),
+            new(5, t0.AddMilliseconds(160), "ws_message", 10),
+        };
+        var facts = new List<Fact>
+        {
+            TestFacts.Message(3, "2026-01-01T00:00:00Z", "k1", MessageDirection.FromApp, MessageChannel.Event, "a", "[1]"),
+            TestFacts.Message(4, "2026-01-01T00:00:00.150Z", "k1", MessageDirection.ToApp, MessageChannel.Request, "next", "[2]"),
+            TestFacts.Message(5, "2026-01-01T00:00:00.160Z", "k1", MessageDirection.FromApp, MessageChannel.Response, null, "[3]"),
+        };
+        var result = AdapterCoverage.Compute(index, facts, [new SettleNote(t0.AddMilliseconds(100), 3, true)]);
+        Assert.Equal(3, result["records"]?.GetValue<int>());
+        Assert.Equal(1.0, result["records_ratio"]?.GetValue<double>());
+        Assert.Equal(1, result["records_without_content"]?.GetValue<int>());
+        Assert.Equal(50000, result["static_assets"]?["bytes"]?.GetValue<long>());
+        Assert.Equal(0, result["events_after_settle"]?.GetValue<int>());
+    }
+
+    [Fact]
     public void FindingsNameEachKindOfAdapterScopeProblem()
     {
         var coverage = new JsonObject

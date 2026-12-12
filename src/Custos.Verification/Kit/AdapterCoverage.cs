@@ -93,9 +93,13 @@ public static class AdapterCoverage
             return false;
         }
 
+        // 数える記録：中身のあるもの（長いポーリングの要求や空の応答は、事実にするものがない）。
+        // 画面の部品（GET で取る HTML、スクリプト、スタイル、画像、フォント）は、どのドライバにとっても送受信ではないので、別に数える
+        var content = index.Where(r => r.Bytes > 0 && !StaticAsset(r)).ToList();
+        var assets = index.Where(r => r.Bytes > 0 && StaticAsset(r)).ToList();
         long coveredRecords = 0, coveredBytes = 0, totalBytes = 0;
         var uncoveredKinds = new Dictionary<string, (long Records, long Bytes)>(StringComparer.Ordinal);
-        foreach (var record in index)
+        foreach (var record in content)
         {
             totalBytes += record.Bytes;
             if (Covered(record.Seq, ranges))
@@ -117,13 +121,19 @@ public static class AdapterCoverage
             .Select(g => (JsonNode?)new JsonObject { ["kind"] = g.Key, ["count"] = g.Count() })
             .ToArray();
 
-        // 完了待ちが返った直後（AfterSettleWindow の内）に、アプリから利用者へ出来事が出た回数（生存確認を除く）
-        var messages = facts.OfType<MessageFact>().Where(m => m.Direction == MessageDirection.FromApp && !m.Keepalive).ToList();
+        // 完了待ちが返った直後（AfterSettleWindow の内で、次に利用者が何かを送るか接続するまで）に、アプリから利用者へアプリの出来事
+        // （知らせ、要求、返事。生存確認と接続の枠を除く）が出た回数。次の操作への反応は数えない
+        var messages = facts.OfType<MessageFact>().Where(m => m.Direction == MessageDirection.FromApp && !m.Keepalive && m.Channel is MessageChannel.Event or MessageChannel.Request or MessageChannel.Response).ToList();
+        var actions = facts.OfType<MessageFact>().Where(m => m.Direction == MessageDirection.ToApp).Select(m => m.At)
+            .Concat(facts.OfType<ConnectionFact>().Where(c => c.Event == ConnectionEvent.Opened).Select(c => c.At))
+            .Order().ToList();
         var afterSettle = 0;
         var examples = new JsonArray();
         foreach (var settle in settles.Where(s => s.Settled))
         {
-            var late = messages.FirstOrDefault(m => m.Origin.First > settle.LastRawSeq && m.At > settle.At && m.At <= settle.At + AfterSettleWindow);
+            var next = actions.FirstOrDefault(a => a > settle.At);
+            var until = next != default && next < settle.At + AfterSettleWindow ? next : settle.At + AfterSettleWindow;
+            var late = messages.FirstOrDefault(m => m.Origin.First > settle.LastRawSeq && m.At > settle.At && m.At < until);
             if (late != null)
             {
                 afterSettle++;
@@ -136,9 +146,11 @@ public static class AdapterCoverage
 
         return new JsonObject
         {
-            ["records"] = index.Count,
+            ["records"] = content.Count,
             ["records_covered"] = coveredRecords,
-            ["records_ratio"] = index.Count == 0 ? 1.0 : Math.Round((double)coveredRecords / index.Count, 4),
+            ["records_ratio"] = content.Count == 0 ? 1.0 : Math.Round((double)coveredRecords / content.Count, 4),
+            ["records_without_content"] = index.Count(r => r.Bytes == 0),
+            ["static_assets"] = new JsonObject { ["records"] = assets.Count, ["bytes"] = assets.Sum(a => a.Bytes) },
             ["bytes"] = totalBytes,
             ["bytes_covered"] = coveredBytes,
             ["bytes_ratio"] = totalBytes == 0 ? 1.0 : Math.Round((double)coveredBytes / totalBytes, 4),
@@ -148,6 +160,19 @@ public static class AdapterCoverage
             ["events_after_settle"] = afterSettle,
             ["events_after_settle_examples"] = examples,
         };
+    }
+
+    /// <summary>画面の部品（GET の応答の HTML、スクリプト、スタイル、画像、フォント）か。</summary>
+    public static bool StaticAsset(TrafficRecordInfo record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.Method != "GET" || record.Kind != "http_response" || record.ContentType is not { } type)
+        {
+            return false;
+        }
+
+        return type is "text/html" or "text/css" or "application/javascript" or "text/javascript" or "application/wasm" or "image/svg+xml" or "application/json+map"
+            || type.StartsWith("image/", StringComparison.Ordinal) || type.StartsWith("font/", StringComparison.Ordinal);
     }
 
     /// <summary>アダプタの範囲の指摘（アプリの不具合とは別）。</summary>

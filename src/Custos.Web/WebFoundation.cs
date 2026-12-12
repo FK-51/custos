@@ -258,10 +258,42 @@ public sealed class WebFoundation : IFoundation
             return [];
         }
 
-        return RawLogReader.Read(path, sinceSeq)
-            .Where(r => r.Type is RawRecordTypes.HttpRequest or RawRecordTypes.HttpResponse or RawRecordTypes.WsMessage)
-            .Select(r => new TrafficRecordInfo(r.Seq, r.Ts, r.Type, r.BodyB64 == null ? 0 : (r.BodyB64.Length * 3 / 4) - r.BodyB64.Count(c => c == '=')))
-            .ToList();
+        var methods = new Dictionary<long, string>();
+        var list = new List<TrafficRecordInfo>();
+        foreach (var r in RawLogReader.Read(path, 0))
+        {
+            if (r.Type == RawRecordTypes.HttpRequest && r.Method != null)
+            {
+                methods[r.Seq] = r.Method;
+            }
+
+            if (r.Seq <= sinceSeq || r.Type is not (RawRecordTypes.HttpRequest or RawRecordTypes.HttpResponse or RawRecordTypes.WsMessage))
+            {
+                continue;
+            }
+
+            var method = r.Type == RawRecordTypes.HttpRequest ? r.Method : r.RequestSeq is { } requestSeq ? methods.GetValueOrDefault(requestSeq) : null;
+            list.Add(new TrafficRecordInfo(r.Seq, r.Ts, r.Type, r.BodyB64 == null ? 0 : (r.BodyB64.Length * 3 / 4) - r.BodyB64.Count(c => c == '='), method, ContentTypeOf(r.Headers)));
+        }
+
+        return list;
+    }
+
+    /// <summary>ヘッダーの塊から Content-Type の値（引数を除く、小文字）。</summary>
+    private static string? ContentTypeOf(string? headers)
+    {
+        foreach (var line in (headers ?? string.Empty).Split("\r\n"))
+        {
+            var colon = line.IndexOf(':', StringComparison.Ordinal);
+            if (colon > 0 && line[..colon].Trim().Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = line[(colon + 1)..].Trim();
+                var semicolon = value.IndexOf(';', StringComparison.Ordinal);
+                return (semicolon >= 0 ? value[..semicolon] : value).Trim().ToLowerInvariant();
+            }
+        }
+
+        return null;
     }
 
     /// <inheritdoc />

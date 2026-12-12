@@ -66,7 +66,9 @@ public sealed class SocketIOInterpreter
                 _connections[record.Conn] = new Connection(record.Client);
                 return [];
             case RawRecordTypes.HttpRequest:
-                if (record.Target != null && IsProtocolPath(record.Target))
+                // プロトコルの経路の下でも、Engine.IO の要求（EIO の付いたもの）だけを読む。経路の下に置かれたクライアントのスクリプト
+                // （/socket.io/socket.io.js）を Engine.IO として読んで「読めなかったもの」にしていた（アダプタの常時の自己検査で見つけた）
+                if (record.Target != null && IsProtocolPath(record.Target) && HttpTarget.Query(record.Target, "EIO") != null)
                 {
                     _requests[record.Seq] = record;
                 }
