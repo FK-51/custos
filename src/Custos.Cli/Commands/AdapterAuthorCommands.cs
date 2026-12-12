@@ -361,7 +361,10 @@ public static class AdapterAuthorCommands
     {
         if (Directory.Exists(Path.Combine(path, ".git")) || File.Exists(Path.Combine(path, ".git")))
         {
-            (await ProcessRunner.RunAsync("git", ["-C", path, "checkout", "-q", "--detach", "--force", "HEAD"], timeout: TimeSpan.FromMinutes(2), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("フレームワークの複製を戻す");
+            // 複製を、フレームワークのいまのコミットに合わせる（複製の HEAD は作ったときのコミットのまま）
+            var head = await ProcessRunner.RunAsync("git", ["-C", framework, "rev-parse", "HEAD"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
+            head.EnsureSuccess("フレームワークのコミットを読む");
+            (await ProcessRunner.RunAsync("git", ["-C", path, "checkout", "-q", "--detach", "--force", head.StandardOutput.Trim()], timeout: TimeSpan.FromMinutes(2), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("フレームワークの複製を戻す");
             (await ProcessRunner.RunAsync("git", ["-C", path, "clean", "-q", "-fdx", "-e", "artifacts"], timeout: TimeSpan.FromMinutes(2), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("フレームワークの複製を片付ける");
             return path;
         }
