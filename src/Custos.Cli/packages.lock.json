@@ -44,17 +44,17 @@
           "YamlDotNet": "[18.1.0, )"
         }
       },
+      "custos.drivers.websocketio.wire": {
+        "type": "Project",
+        "dependencies": {
+          "Custos.Web.Wire": "[0.1.0, )"
+        }
+      },
       "custos.registry": {
         "type": "Project",
         "dependencies": {
           "Custos.Core": "[0.1.0, )",
           "Microsoft.Data.Sqlite": "[10.0.15, )"
-        }
-      },
-      "custos.socketio.wire": {
-        "type": "Project",
-        "dependencies": {
-          "Custos.Web.Wire": "[0.1.0, )"
         }
       },
       "custos.statistics": {
@@ -67,8 +67,8 @@
         "type": "Project",
         "dependencies": {
           "Custos.Core": "[0.1.0, )",
+          "Custos.Drivers.WebSocketIO.Wire": "[0.1.0, )",
           "Custos.Registry": "[0.1.0, )",
-          "Custos.SocketIO.Wire": "[0.1.0, )",
           "Custos.Statistics": "[0.1.0, )"
         }
       },

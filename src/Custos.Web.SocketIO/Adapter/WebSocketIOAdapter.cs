@@ -6,7 +6,7 @@ using Custos.Core.Conformance;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.SocketIO.Wire;
+using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.SocketIO.Conformance;
 using Custos.Web.SocketIO.Docker;
 using Custos.Web.SocketIO.Lab;

@@ -1,5 +1,5 @@
 using System.Text.Json.Nodes;
-using Custos.SocketIO.Wire;
+using Custos.Drivers.WebSocketIO.Wire;
 
 namespace Custos.Web.SocketIO.Tests;
 

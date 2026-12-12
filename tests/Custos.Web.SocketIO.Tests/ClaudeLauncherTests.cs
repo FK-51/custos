@@ -241,7 +241,7 @@ public sealed class ClaudeLauncherTests : IDisposable
         Assert.EndsWith("…（BUG-0100、修正役 claude-code）", FixHandoff.FixSubject("BUG-0100", new string('あ', 200), "claude-code"), StringComparison.Ordinal);
     }
 
-    private static Custos.SocketIO.Wire.RecordEntry Sent(long seq, string sid, string name, string args) => new()
+    private static Custos.Drivers.WebSocketIO.Wire.RecordEntry Sent(long seq, string sid, string name, string args) => new()
     {
         Seq = seq,
         Kind = "eio",

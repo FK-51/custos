@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Agent.Common;
 
-namespace Custos.Agent.Client;
+namespace Custos.Drivers.WebSocketIO.Client;
 
 /// <summary>
 /// 負荷を出すボット（設計書 第13.3節、第26.6節）。LLM を使わない決定的なスクリプトで、複数の対局を同時に最後まで回す。

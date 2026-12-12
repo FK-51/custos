@@ -75,7 +75,7 @@
       "custos.agent.common": {
         "type": "Project"
       },
-      "custos.socketio.wire": {
+      "custos.drivers.websocketio.wire": {
         "type": "Project",
         "dependencies": {
           "Custos.Web.Wire": "[0.1.0, )"

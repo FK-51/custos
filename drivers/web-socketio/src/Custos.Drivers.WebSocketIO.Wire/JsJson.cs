@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace Custos.SocketIO.Wire;
+namespace Custos.Drivers.WebSocketIO.Wire;
 
 /// <summary>
 /// JavaScript の JSON.parse に近い読み方。重複したキーは後のものを採る（JSON.parse と同じ）。

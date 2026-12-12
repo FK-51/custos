@@ -3,9 +3,9 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using Custos.Agent.Common;
-using Custos.SocketIO.Wire;
+using Custos.Drivers.WebSocketIO.Wire;
 
-namespace Custos.Agent.Client;
+namespace Custos.Drivers.WebSocketIO.Client;
 
 /// <summary>
 /// 生の Engine.IO クライアント（WebSocket）。ファジングや攻撃で、公式のクライアントでは作れない崩れたパケットを送るために使う。

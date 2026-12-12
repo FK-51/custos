@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Specialized;
 using System.Text.Json.Nodes;
-using Custos.Agent.Client;
+using Custos.Drivers.WebSocketIO.Client;
 using Custos.Agent.Common;
 
 // custos-client：Socket.IO のスクリプトクライアント（段階0の指示書 タスク6）。

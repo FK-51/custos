@@ -47,12 +47,12 @@ public class DeterminismNormalizeTests
 /// <summary>送信された状態の比べ方（校正用バグの品質チェックで、V2「送信された状態が変わる」を見る。第19.11節）。</summary>
 public class SentNodeTests
 {
-    private static Custos.SocketIO.Wire.RecordEntry Connect(long seq, string eioSid, string socketId) => new()
+    private static Custos.Drivers.WebSocketIO.Wire.RecordEntry Connect(long seq, string eioSid, string socketId) => new()
     {
         Seq = seq, Kind = "eio", Dir = "s2c", Sio = "connect", Sid = eioSid, Args = new JsonArray(new JsonObject { ["sid"] = socketId }),
     };
 
-    private static Custos.SocketIO.Wire.RecordEntry Event(long seq, string eioSid, string name, JsonNode payload) => new()
+    private static Custos.Drivers.WebSocketIO.Wire.RecordEntry Event(long seq, string eioSid, string name, JsonNode payload) => new()
     {
         Seq = seq, Kind = "eio", Dir = "s2c", Sio = "event", Sid = eioSid, EventName = name, Args = new JsonArray(payload),
     };

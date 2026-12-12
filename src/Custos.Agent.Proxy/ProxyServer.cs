@@ -5,7 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
-using Custos.SocketIO.Wire;
+using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.Wire;
 
 namespace Custos.Agent.Proxy;

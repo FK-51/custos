@@ -430,7 +430,7 @@ public sealed class E4NoMarkers : WebItem
             : Fail(string.Join("／", problems.Distinct(StringComparer.Ordinal).Take(6)), [new Evidence("検査の結果", Rel(context, path))]);
     }
 
-    private static string Diff(Custos.SocketIO.Wire.RecordEntry entry)
+    private static string Diff(Custos.Drivers.WebSocketIO.Wire.RecordEntry entry)
     {
         var received = (entry.RequestHeaders ?? string.Empty).Split("\r\n");
         var forwarded = (entry.ForwardedRequestHeaders ?? string.Empty).Split("\r\n");

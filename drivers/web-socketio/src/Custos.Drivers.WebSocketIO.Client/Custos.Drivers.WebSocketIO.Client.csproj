@@ -6,8 +6,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Custos.Agent.Common/Custos.Agent.Common.csproj" />
-    <ProjectReference Include="../Custos.SocketIO.Wire/Custos.SocketIO.Wire.csproj" />
+    <ProjectReference Include="../../../../src/Custos.Agent.Common/Custos.Agent.Common.csproj" />
+    <ProjectReference Include="../Custos.Drivers.WebSocketIO.Wire/Custos.Drivers.WebSocketIO.Wire.csproj" />
     <PackageReference Include="SocketIOClient" />
   </ItemGroup>
 </Project>

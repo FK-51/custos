@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
 using Custos.Core.Util;
-using Custos.SocketIO.Wire;
+using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.SocketIO.Judges;
 
 namespace Custos.Web.SocketIO.Agents;

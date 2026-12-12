@@ -3,9 +3,9 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Custos.Agent.Common;
-using Custos.SocketIO.Wire;
+using Custos.Drivers.WebSocketIO.Wire;
 
-namespace Custos.Agent.Client;
+namespace Custos.Drivers.WebSocketIO.Client;
 
 /// <summary>
 /// ボットの約束事（どのイベントで選択を求められ、何を返すか）。アプリごとの設定（検証用リポジトリの scenarios/bot.yaml）から渡す。

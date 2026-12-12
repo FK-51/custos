@@ -38,20 +38,19 @@ compose のファイルは `environment.yaml` から生成し、`<data>/compose/
 
 | プロジェクト | 中身 | 依存 |
 |---|---|---|
-| Custos.Analyzers | 禁止構文の検出（CUS001〜005） | - |
+| Custos.Analyzers | 禁止構文の検出（CUS001〜005）、ドライバの境界（CUS010、CUS011：ドライバから判定の名前空間を参照させない） | - |
 | Custos.Core | Util、Config、Results、Conformance、Maturity、Scenarios、Judging（Finding、TokenAnalysis）、Adapters（プラットフォームアダプタの契約。下の 3.1）、Agents（台帳、探索のレポートの形式、探索役と機械チェックの契約、修正役に渡すもの）、Calibration（校正用バグの置き場所、校正とカナリアの結果、検証役と仲裁役の判断） | YamlDotNet、Microsoft.Data.Sqlite |
 | Custos.Statistics | 統計（上限、信頼区間、Mills、捕獲再捕獲、Goel-Okumoto、順位検定、ブートストラップ）、抜き取り検証の計算（集計、検証役の感度）、リリース判定、性能の妥当性と換算 | Custos.Core |
 | Custos.Registry | バグの登録簿（SQLite。機械判定の所見の登録を含む）、コミットの入口（分類、署名、チェックポイント、取り込み口、監査） | Custos.Core |
 | Custos.Protocol | ゲームエンジン向けプロトコルのメッセージの型（netstandard2.1）。いまは JSON-RPC の型を手で書いたもの。設計書 第14.7節で gRPC と `.proto` に変えたため、`.proto` から生成する形に置き換える予定（どこからも参照していない） | - |
-| Custos.SocketIO.Wire | HTTP/1.1、WebSocket、Engine.IO v4、Socket.IO v5 の読み解き | - |
+| Custos.Web.Wire | Web 群の基盤の生の記録（raw.jsonl）の型と読み書き、HTTP/1.1 と WebSocket の枠の読み書き（プロトコルは解釈しない） | - |
 | Custos.Web.SocketIO | 管理側のアダプタ（`app.yaml` の `adapter: web-socketio`）：Adapter（契約 `IPlatformAdapter` の実装 `WebSocketIOAdapter`）、Lab（compose の生成、起動、リセット、完了待ち、テスト用APIの呼び出し）、Records、State、Scenarios、Judges、Conformance（A〜F）、Probes（ファジング、局面の検査、隠し情報となりすまし、ボットの対局、静的解析）、Repro（再生、制限時間、切断・再起動、参照モデル）、Agents（レポートの機械チェック、探索役、修正役、ループ、隠しシナリオ、エージェントの起動（Claude Code、Codex CLI、Gemini CLI。共通の手順と指示のファイルを隠すこと））、Calibration（品質チェック、シード作成、校正、カナリア、検証役と仲裁役）、Performance、Determinism、Analysis | Core、Wire、Statistics、Registry |
 | Custos.Agent.Common | コンテナ内の部品の共通部分（JSON Lines の RPC、到達性の検査） | - |
-| Custos.Agent.Proxy | 記録用のプロキシ（custos-proxy） | Common、Wire |
+| Custos.Agent.Proxy | 記録用のプロキシ（custos-proxy）。生の記録（raw.jsonl）を残す。読み手がドライバの事実に移り終えるまでの間、Socket.IO を解いた記録（events.jsonl）も書く | Common、Web.Wire、Drivers.WebSocketIO.Wire（events.jsonl のためだけ） |
 | Custos.Agent.Ops | DBの読み取り・スナップショット・差し替え（custos-ops） | Common、Microsoft.Data.Sqlite |
-| Custos.Agent.Client | スクリプトクライアント、相手役のボット、生のクライアント（custos-client） | Common、Wire、SocketIOClient |
 | Custos.Agent.Browser | ブラウザ（custos-browser） | Common、Microsoft.Playwright |
 | Custos.Cli | コマンド `custos`。検証環境は契約（`IPlatformAdapter`）を通して動かし、アダプタは `AdapterCatalog` で選ぶ | Core、Statistics、Registry（アダプタの実装は `AdapterCatalog` だけが参照する） |
-| adapters/node-testapi | Node 向けのテスト用API（JavaScript。テスト用ビルドに preload で組み込む。環境変数か activation.json で有効にする） | @sinonjs/fake-timers |
+| drivers/web-socketio | web-socketio のドライバ（アダプタ適合キットの作業指示書 第4.1節の「ドライバ」の層）：Custos.Drivers.WebSocketIO.Wire（Engine.IO v4、Socket.IO v5、JavaScript と同じ JSON の読み書き）、Custos.Drivers.WebSocketIO.Client（利用者として話すコンテナの部品 custos-client：スクリプトクライアント、相手役のボット、生のクライアント、負荷）、testapi（アプリの中の部品：Node 向けのテスト用API。テスト用ビルドに preload で組み込む） | Agent.Common、Web.Wire、SocketIOClient、@sinonjs/fake-timers |
 | adapters/reference-model | 参照モデルの実行器（runner.js。管理側のネットワークなしのコンテナで動かす） | - |
 | analyzers/image | 画像の解析の外部コンポーネント（Python。差分、崩れの検出。selfcheck で陽性と陰性を確かめる） | pillow、numpy（版を固定） |
 | reference-app | 参照アプリ（既知のバグ6件入り）と、その検証用リポジトリ（verify/）。`custos selftest` で回帰テストに使う | socket.io、node:sqlite |

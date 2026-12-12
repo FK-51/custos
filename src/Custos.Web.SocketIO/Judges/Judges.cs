@@ -7,7 +7,7 @@ using Custos.Core.Config;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Util;
-using Custos.SocketIO.Wire;
+using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.SocketIO.Lab;
 
 namespace Custos.Web.SocketIO.Judges;

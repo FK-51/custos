@@ -151,7 +151,7 @@ public sealed class DeterminismRunner
     /// 時計は合わせた時刻から進み続けるので、その近く（前1日〜後30日）の時刻（エポックからのミリ秒、ISO 8601 の文字列）は「&lt;time&gt;」にする
     /// （実際に食い違ったのは、手番の期限 deadline だった）。
     /// </summary>
-    public static JsonObject SentNode(IEnumerable<Custos.SocketIO.Wire.RecordEntry> entries, IReadOnlyList<string> connectionOrder)
+    public static JsonObject SentNode(IEnumerable<Custos.Drivers.WebSocketIO.Wire.RecordEntry> entries, IReadOnlyList<string> connectionOrder)
     {
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(connectionOrder);

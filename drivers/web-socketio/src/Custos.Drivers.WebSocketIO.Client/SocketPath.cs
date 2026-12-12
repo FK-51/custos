@@ -1,7 +1,7 @@
 using System.Net.WebSockets;
 using SocketIOClient.Protocol.WebSocket;
 
-namespace Custos.Agent.Client;
+namespace Custos.Drivers.WebSocketIO.Client;
 
 /// <summary>
 /// Socket.IO のパス（例：/socket.io/ と /socket.io）。コミュニティ製のクライアント（SocketIOClient）は、

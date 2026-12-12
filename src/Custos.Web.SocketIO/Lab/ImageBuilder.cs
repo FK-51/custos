@@ -14,10 +14,10 @@ public sealed class ImageBuilder
 {
     private static readonly IReadOnlyDictionary<string, (string Project, string Base)> Agents = new Dictionary<string, (string, string)>(StringComparer.Ordinal)
     {
-        ["proxy"] = ("Custos.Agent.Proxy", "runtime_deps"),
-        ["ops"] = ("Custos.Agent.Ops", "runtime_deps"),
-        ["client"] = ("Custos.Agent.Client", "runtime_deps"),
-        ["browser"] = ("Custos.Agent.Browser", "playwright"),
+        ["proxy"] = ("src/Custos.Agent.Proxy/Custos.Agent.Proxy.csproj", "runtime_deps"),
+        ["ops"] = ("src/Custos.Agent.Ops/Custos.Agent.Ops.csproj", "runtime_deps"),
+        ["client"] = ("drivers/web-socketio/src/Custos.Drivers.WebSocketIO.Client/Custos.Drivers.WebSocketIO.Client.csproj", "runtime_deps"),
+        ["browser"] = ("src/Custos.Agent.Browser/Custos.Agent.Browser.csproj", "playwright"),
     };
 
     private readonly Workspace _workspace;
@@ -62,7 +62,7 @@ public sealed class ImageBuilder
             var result = await ProcessRunner.RunAsync(
                 dotnet,
                 [
-                    "publish", Path.Combine(_workspace.FrameworkRepo, "src", project, project + ".csproj"),
+                    "publish", Path.Combine(_workspace.FrameworkRepo, project),
                     "-c", "Release", "-r", rid, "--self-contained", "true", "-o", publish,
                     "--artifacts-path", Path.Combine(_workspace.BuildDir, "artifacts"),
                     "-p:DebugType=none", "-p:GenerateDocumentationFile=false",
@@ -71,7 +71,7 @@ public sealed class ImageBuilder
                 _workspace.FrameworkRepo,
                 timeout: TimeSpan.FromMinutes(15),
                 cancellationToken: cancellationToken).ConfigureAwait(false);
-            result.EnsureSuccess($"{project} の発行");
+            result.EnsureSuccess($"{Path.GetFileNameWithoutExtension(project)} の発行");
             File.Copy(Path.Combine(_workspace.FrameworkRepo, "deploy", name + ".Dockerfile"), Path.Combine(context, "Dockerfile"), overwrite: true);
             var hash = Hashing.HashDirectory(context)[..16];
             var tag = $"custos-{name}:{FrameworkInfo.Version}-{hash}";
@@ -227,7 +227,7 @@ public sealed class ImageBuilder
         }
 
         Directory.CreateDirectory(context);
-        CopyDirectory(Path.Combine(_workspace.FrameworkRepo, "adapters", "node-testapi"), Path.Combine(context, "testapi"), skip: "node_modules");
+        CopyDirectory(Path.Combine(_workspace.FrameworkRepo, "drivers", "web-socketio", "testapi"), Path.Combine(context, "testapi"), skip: "node_modules");
         CopyDirectory(Path.GetDirectoryName(dockerfilePath) ?? _workspace.VerifyRepo, Path.Combine(context, "app"), skip: null);
         var tag = productionTag + "-test";
         _log($"テスト用ビルドを作っています：{tag}");

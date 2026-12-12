@@ -3,12 +3,12 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Custos.Agent.Common;
-using Custos.SocketIO.Wire;
+using Custos.Drivers.WebSocketIO.Wire;
 using SocketIOClient;
 using Microsoft.Extensions.DependencyInjection;
 using SocketIOClient.Common;
 
-namespace Custos.Agent.Client;
+namespace Custos.Drivers.WebSocketIO.Client;
 
 /// <summary>受け取ったイベント1件。</summary>
 public sealed record ReceivedEvent(long Seq, DateTimeOffset Ts, string Event, JsonArray Args)

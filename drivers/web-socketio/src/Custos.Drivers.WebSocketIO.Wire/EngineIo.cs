@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Custos.SocketIO.Wire;
+namespace Custos.Drivers.WebSocketIO.Wire;
 
 /// <summary>Engine.IO v4 のパケットの種類。</summary>
 public enum EngineIoPacketType

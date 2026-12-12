@@ -7,7 +7,7 @@ using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.SocketIO.Wire;
+using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.SocketIO.Judges;
 using Custos.Web.SocketIO.Scenarios;
 

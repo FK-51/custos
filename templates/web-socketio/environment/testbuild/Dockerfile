@@ -1,6 +1,6 @@
 # テスト用ビルド（設計書 第14.6節、第14.9節、第27.2節の段階2）。
 # 本番用ビルドのイメージ（アプリの Dockerfile をそのまま使ったもの）の上に、テスト用APIを重ねる。アプリのリポジトリは変えない。
-# 文脈は custos が作る：testapi/（フレームワークの adapters/node-testapi）と app/（このディレクトリ）。
+# 文脈は custos が作る：testapi/（フレームワークの drivers/web-socketio/testapi）と app/（このディレクトリ）。
 ARG APP_IMAGE
 FROM ${APP_IMAGE}
 USER root

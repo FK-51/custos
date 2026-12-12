@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace Custos.SocketIO.Wire;
+namespace Custos.Drivers.WebSocketIO.Wire;
 
 /// <summary>Socket.IO v5 のパケットの種類（socket.io-parser 4.x）。</summary>
 public enum SocketIoPacketType

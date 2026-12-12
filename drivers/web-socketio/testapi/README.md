@@ -174,7 +174,7 @@ module.exports = {
 ## テスト
 
 ```sh
-adapters/node-testapi/run-tests.sh
+drivers/web-socketio/testapi/run-tests.sh
 ```
 
 `node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0`（Node v20.20.2）のコンテナで、外部への出口のないネットワークのまま `node --test` を実行する。対象のプロセスは `test/fixtures/target-app.js`（小さな Socket.IO サーバー）。

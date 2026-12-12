@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Custos.Web.Wire;
 
-namespace Custos.SocketIO.Wire;
+namespace Custos.Drivers.WebSocketIO.Wire;
 
 /// <summary>
 /// 通信の記録の1件（docs/architecture.md 5.1）。kind は conn / http / eio / ws。
