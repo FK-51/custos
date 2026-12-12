@@ -5,7 +5,8 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Web.SocketIO.Scenarios;
-using Custos.Web.SocketIO.State;
+using Custos.Verification.State;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Determinism;
 
@@ -128,7 +129,7 @@ public sealed class DeterminismRunner
 
         var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
         await _lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-        var values = await new StateReader(_lab).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
+        var values = await new StateReader(_lab.Platform()).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
         var state = new SortedDictionary<string, JsonNode?>(StringComparer.Ordinal);
         foreach (var value in values)
         {

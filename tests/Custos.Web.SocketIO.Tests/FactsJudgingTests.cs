@@ -1,0 +1,169 @@
+using System.Text.Json.Nodes;
+using Custos.Core.Config;
+using Custos.Core.Drivers;
+using Custos.Core.Facts;
+using Custos.Core.Foundations;
+using Custos.Core.Results;
+using Custos.Core.Util;
+using Custos.Drivers.WebSocketIO;
+using Custos.Drivers.WebSocketIO.Wire;
+using Custos.Verification.Judges;
+using Custos.Web.Records;
+using Custos.Web.SocketIO.Adapter;
+
+namespace Custos.Web.SocketIO.Tests;
+
+/// <summary>
+/// 共通コアへ移した判定器が、事実の上で、いままで（記録用のプロキシの中で解いた events.jsonl）と同じ結果を出すこと
+/// （アダプタ適合キットの作業指示書 タスク4、制約1）。同じ通信から、両方の形を作って比べる。
+/// </summary>
+public sealed class FactsJudgingTests
+{
+    [Fact]
+    public async Task RecordTablesHaveTheSameRows()
+    {
+        var traffic = DriverInterpreterTests.Scenario();
+        var dir = Path.Combine(Path.GetTempPath(), "custos-tables-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var store = WriteLegacy(traffic, dir);
+            await using var driver = new WebSocketIODriver(DriverInterpreterTests.Context(traffic, dir));
+            var platform = new FakePlatform(driver, dir);
+            using var legacy = await LegacyRecordsDatabase.BuildAsync(null, store, 0, null, false, TestContext.Current.CancellationToken);
+            using var facts = await RecordsDatabase.BuildAsync(platform, driver.Facts(0), [], 0, null, false, TestContext.Current.CancellationToken);
+            foreach (var sql in new[]
+            {
+                "SELECT sid, socket_id, user, event, payload, args, transport FROM sent",
+                "SELECT sid, socket_id, user, event, payload, args, ack, valid FROM recv",
+                "SELECT sid, socket_id, dir, ack, args FROM acks",
+            })
+            {
+                var expected = Rows(legacy.Query(sql).Rows);
+                var actual = Rows(facts.Query(sql).Rows);
+                Assert.Equal(expected, actual);
+                Assert.NotEmpty(expected);
+            }
+
+            // 表の中の順（seq の順）も、送受信の順と同じ
+            var order = facts.Query("SELECT event FROM sent ORDER BY seq").Rows.Select(r => r[0]?.ToString()).ToList();
+            Assert.Equal(legacy.Query("SELECT event FROM sent ORDER BY seq").Rows.Select(r => r[0]?.ToString()), order);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SentSchemaFindsTheSamePaths()
+    {
+        var traffic = DriverInterpreterTests.Scenario();
+        var dir = Path.Combine(Path.GetTempPath(), "custos-schema-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var store = WriteLegacy(traffic, dir);
+            await using var driver = new WebSocketIODriver(DriverInterpreterTests.Context(traffic, dir));
+            var platform = new FakePlatform(driver, dir);
+            var run = new RunStore(Path.Combine(dir, "results")).Begin("test", "config", new Dictionary<string, string>());
+            var context = new JudgeContext(platform, run, new JudgeBaseline(0, DateTimeOffset.UtcNow, null, 0));
+            var fromFacts = await new SentSchemaJudge().JudgeAsync(context, TestContext.Current.CancellationToken);
+            var fromLegacy = await new SentSchemaJudge(LegacySent.From(store)).JudgeAsync(context, TestContext.Current.CancellationToken);
+            Assert.Equal(fromLegacy.Findings.Select(f => f.Fingerprint).Order(StringComparer.Ordinal), fromFacts.Findings.Select(f => f.Fingerprint).Order(StringComparer.Ordinal));
+
+            // 参照アプリの宣言（yourTurn と anotherTurn の now.*）にない項目（now.turn、now.hand）が見つかる
+            Assert.Contains(fromFacts.Findings, f => f.Rule == "unknown_path");
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    /// <summary>JSON の列は正規化して比べる（事実の中身はキーの順を揃えてあるため。json_extract の結果は変わらない）。</summary>
+    private static List<string> Rows(IReadOnlyList<JsonArray> rows) =>
+        rows.Select(r => string.Join("|", r.Select(Normalize))).Order(StringComparer.Ordinal).ToList();
+
+    private static string Normalize(JsonNode? cell)
+    {
+        var text = cell?.ToString();
+        if (text == null)
+        {
+            return "∅";
+        }
+
+        try
+        {
+            return text.StartsWith('[') || text.StartsWith('{') ? FactJson.Canonical(JsonNode.Parse(text)) : text;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return text;
+        }
+    }
+
+    private static RecordStore WriteLegacy(DriverInterpreterTests.Traffic traffic, string dir)
+    {
+        var seq = 0L;
+        File.WriteAllLines(Path.Combine(dir, "events.jsonl"), traffic.Legacy.Select(e =>
+        {
+            e.Seq = ++seq;
+            return RecordJson.Serialize(e);
+        }));
+        return new RecordStore(dir);
+    }
+
+    /// <summary>判定器に渡す、基盤とドライバ（基盤は空）。</summary>
+    private sealed class FakePlatform(IDriver driver, string dir) : IPlatform
+    {
+        public IFoundation Foundation { get; } = new EmptyFoundation();
+
+        public IDriver Driver => driver;
+
+        public ConfigSet Config { get; } = ReferenceConfig();
+
+        public Workspace Workspace { get; } = new(Path.Combine(dir, "verify"), Path.Combine(dir, "data"), Path.Combine(dir, "app"), dir);
+
+        public Action<string> Log => _ => { };
+
+        public IDriver DriverFor(string session) => driver;
+
+        private static ConfigSet ReferenceConfig()
+        {
+            var root = new DirectoryInfo(AppContext.BaseDirectory);
+            while (root != null && !File.Exists(Path.Combine(root.FullName, "Custos.slnx")))
+            {
+                root = root.Parent;
+            }
+
+            Assert.NotNull(root);
+            var loaded = ConfigLoader.Load(Path.Combine(root.FullName, "reference-app", "verify", "config"));
+            Assert.NotNull(loaded.Config);
+            return loaded.Config;
+        }
+    }
+
+    private sealed class EmptyFoundation : IFoundation
+    {
+        public string SessionId => "test";
+
+        public long TrafficSeq() => 0;
+
+        public IReadOnlyList<HttpExchange> HttpExchanges(long since, long? until, string? session = null) => [];
+
+        public Task<AppProcessState> AppStateAsync(CancellationToken cancellationToken) => Task.FromResult(new AppProcessState(true, "t0", 0, null, false, "running"));
+
+        public Task<string> AppLogsAsync(DateTimeOffset? since, CancellationToken cancellationToken) => Task.FromResult(string.Empty);
+
+        public Task<string> DbCopyAsync(CancellationToken cancellationToken) => throw new InvalidOperationException("DB はない");
+
+        public Task<JsonObject> QueryAsync(string sql, CancellationToken cancellationToken) => throw new InvalidOperationException("DB はない");
+
+        public Task<JsonObject> QueryManyAsync(IReadOnlyList<string> sqls, CancellationToken cancellationToken) => throw new InvalidOperationException("DB はない");
+
+        public Task<IAgentSession> BrowserAsync(int index, bool automationUserAgent, CancellationToken cancellationToken) => throw new InvalidOperationException("ブラウザはない");
+
+        public string? SecretFlag() => null;
+    }
+}

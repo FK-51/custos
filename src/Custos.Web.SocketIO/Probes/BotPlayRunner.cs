@@ -6,8 +6,9 @@ using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Scenarios;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Probes;
 
@@ -49,7 +50,7 @@ public sealed class BotPlayRunner
         }
 
         var scenario = Scenario.Load(path);
-        var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
 
         // 同じ実行の中で何度呼んでも、結果のファイルがぶつからないようにする（結果は上書きしない決まり）
         var prefix = "bot/" + Interlocked.Increment(ref _invocations).ToString("D2", CultureInfo.InvariantCulture) + "-";
@@ -91,7 +92,7 @@ public sealed class BotPlayRunner
         }
 
         await _lab.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        var context = new JudgeContext(_lab, _run, baseline);
+        var context = new JudgeContext(_lab.Platform(), _run, baseline);
         var reports = await JudgeRunner.RunAsync(context, JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         findings.AddRange(reports.SelectMany(r => r.Findings));
         _run.WriteText(prefix + "judges.txt", JudgeRunner.Summarize(reports));

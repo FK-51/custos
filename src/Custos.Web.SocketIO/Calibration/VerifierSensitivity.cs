@@ -7,7 +7,8 @@ using Custos.Core.Results;
 using Custos.Core.Util;
 using Custos.Statistics.Sampling;
 using Custos.Web.SocketIO.Agents;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Calibration;
 
@@ -101,7 +102,7 @@ public static class BlindVerifier
 
         var found = new List<(string Key, string Summary)>();
         var store = new Records.RecordStore(sessionDir);
-        using (var db = await RecordsDatabase.BuildAsync(lab, store, from, to, false, cancellationToken).ConfigureAwait(false))
+        using (var db = await LegacyRecordsDatabase.BuildAsync(lab, store, from, to, false, cancellationToken).ConfigureAwait(false))
         {
             foreach (var invariant in (lab.Config.Invariants?.Invariants ?? []).Where(i => i.Kind == InvariantKind.SentSql && i.Query != null))
             {
@@ -119,8 +120,8 @@ public static class BlindVerifier
         }
 
         // 送ってよい項目（記録のセッションの中だけを見る）
-        var baseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false);
-        var schema = await new SentSchemaJudge(store).JudgeAsync(new JudgeContext(lab, run, baseline), cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
+        var schema = await new SentSchemaJudge(LegacySent.From(store)).JudgeAsync(new JudgeContext(lab.Platform(), run, baseline), cancellationToken).ConfigureAwait(false);
         found.AddRange(schema.Findings.Where(f => f.Category != "coverage").Select(f => ("schema:" + f.Fingerprint, f.Summary)));
         return found;
     }

@@ -2,10 +2,11 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Core.Drivers;
+using Custos.Core.Foundations;
 using Custos.Core.Util;
-using Custos.Web.Docker;
 
-namespace Custos.Web.SocketIO.State;
+namespace Custos.Verification.State;
 
 /// <summary>状態の1つの値（対象ごと）。</summary>
 public sealed record StateValue(string Entity, JsonNode? Value, bool TypeOk, string? TypeError);
@@ -19,30 +20,31 @@ public sealed record StateReadResult(string Key, string Source, bool Ok, string?
 
 /// <summary>
 /// state.yaml の定義どおりに状態を読む（段階0の指示書 タスク7、設計書 第18.2節、第25.3節）。
-/// - sql：ops の中で、読み取り専用で開いた SQLite に対して実行する。複数のキーは1つの読み取りトランザクションで読む。
-/// - socket：通信の記録から、利用者ごとに最後に届いた値を読む。
-/// - dom：ブラウザの画面から読む。
+/// - sql：基盤が、読み取り専用で開いた DB に対して実行する。複数のキーは1つの読み取りトランザクションで読む。
+/// - socket：通信の中の状態。ドライバが、利用者ごとに最後に届いた値を返す（アダプタ適合キットの作業指示書 第4.3節の観測）。
+/// - dom：基盤のブラウザで、画面から読む。
 /// 観測には時刻を付ける（第14.8節）。
 /// </summary>
 public sealed class StateReader
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
 
     /// <summary>作る。</summary>
-    public StateReader(Lab.Lab lab)
+    public StateReader(IPlatform platform)
     {
-        _lab = lab;
+        ArgumentNullException.ThrowIfNull(platform);
+        _platform = platform;
     }
 
     /// <summary>すべてのキーを読む。</summary>
-    public async Task<IReadOnlyList<StateReadResult>> ReadAllAsync(AgentSession? browser, string page, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<StateReadResult>> ReadAllAsync(IAgentSession? browser, string page, CancellationToken cancellationToken)
     {
-        var keys = _lab.Config.State.Keys.Values.ToList();
+        var keys = _platform.Config.State.Keys.Values.ToList();
         return await ReadAsync(keys, browser, page, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>指定したキーを読む。</summary>
-    public async Task<IReadOnlyList<StateReadResult>> ReadAsync(IReadOnlyList<StateKey> keys, AgentSession? browser, string page, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<StateReadResult>> ReadAsync(IReadOnlyList<StateKey> keys, IAgentSession? browser, string page, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(keys);
         var results = new List<StateReadResult>();
@@ -72,9 +74,7 @@ public sealed class StateReader
 
     private async Task<IReadOnlyList<StateReadResult>> ReadSqlAsync(List<StateKey> keys, CancellationToken cancellationToken)
     {
-        var ops = await _lab.OpsAsync(cancellationToken).ConfigureAwait(false);
-        var queries = new JsonArray(keys.Select(k => (JsonNode?)new JsonObject { ["sql"] = ((SqlSource)k.Source).Sql }).ToArray());
-        var response = await ops.CallObjectAsync("db.query_many", new JsonObject { ["db"] = _lab.DbPathInOps, ["queries"] = queries }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+        var response = await _platform.Foundation.QueryManyAsync(keys.Select(k => ((SqlSource)k.Source).Sql).ToList(), cancellationToken).ConfigureAwait(false);
         var observed = DateTimeOffset.UtcNow;
         var list = response["results"] as JsonArray ?? [];
         var results = new List<StateReadResult>();
@@ -112,18 +112,18 @@ public sealed class StateReader
     private StateReadResult ReadSocket(StateKey key)
     {
         var source = (SocketSource)key.Source;
-        var latest = _lab.Records.LatestBySocket(source.Events, source.Path);
+        var latest = _platform.Driver.ReadState(new CommunicationStateKey(key.Name, source.Events, source.Path), 0);
         var values = new List<StateValue>();
-        foreach (var pair in latest.OrderBy(p => p.Key, StringComparer.Ordinal))
+        foreach (var state in latest.OrderBy(s => s.Entity ?? string.Empty, StringComparer.Ordinal))
         {
-            var (ok, error) = CheckType(key.Type, pair.Value);
-            values.Add(new StateValue(pair.Key, pair.Value?.DeepClone(), ok, error));
+            var (ok, error) = CheckType(key.Type, state.Value);
+            values.Add(new StateValue(state.Entity ?? string.Empty, state.Value?.DeepClone(), ok, error));
         }
 
         return new StateReadResult(key.Name, "socket", true, null, values, DateTimeOffset.UtcNow);
     }
 
-    private static async Task<StateReadResult> ReadDomAsync(StateKey key, AgentSession? browser, string page, CancellationToken cancellationToken)
+    private static async Task<StateReadResult> ReadDomAsync(StateKey key, IAgentSession? browser, string page, CancellationToken cancellationToken)
     {
         var source = (DomSource)key.Source;
         if (browser == null)

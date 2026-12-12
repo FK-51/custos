@@ -7,8 +7,9 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Scenarios;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Probes;
 
@@ -61,7 +62,7 @@ public sealed class EventFuzzer
         _log($"ファジング：{targets.Count} イベント、{cases.Count} 件");
         var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
         var attacker = await _lab.AttackerAsync(1, cancellationToken).ConfigureAwait(false);
-        var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
         var batch = new List<FuzzCase>();
         foreach (var fuzzCase in cases)
         {
@@ -90,7 +91,7 @@ public sealed class EventFuzzer
 
             // 25件ごとに判定する（クラッシュ、処理されない例外、ハング）
             await _lab.SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            var context = new JudgeContext(_lab, _run, baseline);
+            var context = new JudgeContext(_lab.Platform(), _run, baseline);
             var reports = await JudgeRunner.RunAsync(context, [new AppHealthJudge(), new LogJudge()], cancellationToken).ConfigureAwait(false);
             var batchFindings = reports.SelectMany(r => r.Findings).Where(f => f.Stage == 1).ToList();
             if (batchFindings.Count > 0)
@@ -124,14 +125,14 @@ public sealed class EventFuzzer
                     variables = await PrepareAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+                baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
             }
 
             batch.Clear();
         }
 
         // 最後に不変条件も確かめる
-        var final = await JudgeRunner.RunAsync(new JudgeContext(_lab, _run, baseline), [new InvariantJudge()], cancellationToken).ConfigureAwait(false);
+        var final = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), [new InvariantJudge()], cancellationToken).ConfigureAwait(false);
         findings.AddRange(final.SelectMany(r => r.Findings).Select(f => f with { Summary = "ファジングの後：" + f.Summary }));
         return findings;
     }

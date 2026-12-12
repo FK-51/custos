@@ -151,7 +151,7 @@ public sealed class DriverInterpreterTests
         }
     }
 
-    private static DriverContext Context(Traffic traffic, string dir) => new(
+    internal static DriverContext Context(Traffic traffic, string dir) => new(
         new ListRawRecords(traffic.Raw),
         new NoAgents(),
         new NoManagement(),
@@ -162,7 +162,7 @@ public sealed class DriverInterpreterTests
     /// <summary>
     /// 記録用のプロキシと同じ順に、生の記録（新しい形）と、いままでの読み解きの行（RecordDecoder）を作る。
     /// </summary>
-    private static Traffic Scenario()
+    internal static Traffic Scenario()
     {
         var t = new Traffic();
         const string Polling = "/socket.io/?EIO=4&transport=polling";
@@ -214,7 +214,7 @@ public sealed class DriverInterpreterTests
     }
 
     /// <summary>生の記録と、いままでの読み解きの行を並べて作る。</summary>
-    private sealed class Traffic
+    internal sealed class Traffic
     {
         private readonly RecordDecoder _decoder = new();
         private readonly Dictionary<long, (string Client, string? Sid)> _ws = [];
@@ -317,7 +317,7 @@ public sealed class DriverInterpreterTests
         }
     }
 
-    private sealed class ListRawRecords(IReadOnlyList<WebRawRecord> records) : IRawRecords
+    internal sealed class ListRawRecords(IReadOnlyList<WebRawRecord> records) : IRawRecords
     {
         public long LastSeq(string stream) => stream == RawStreams.Traffic && records.Count > 0 ? records[^1].Seq : 0;
 
@@ -325,13 +325,13 @@ public sealed class DriverInterpreterTests
             stream != RawStreams.Traffic ? [] : records.Where(r => r.Seq > since).Select(r => new RawRecord(stream, r.Seq, r.Ts, WebRawJson.ToNode(r))).ToList();
     }
 
-    private sealed class NoAgents : IUserAgents
+    internal sealed class NoAgents : IUserAgents
     {
         public Task<JsonNode?> CallAsync(string via, string method, JsonObject parameters, TimeSpan timeout, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("このテストでは部品を呼ばない：" + method);
     }
 
-    private sealed class NoManagement : IManagementChannel
+    internal sealed class NoManagement : IManagementChannel
     {
         public Task<ManagementResponse> RequestAsync(ManagementPort port, string method, string path, JsonObject? body, TimeSpan timeout, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("このテストでは管理側から呼ばない：" + path);

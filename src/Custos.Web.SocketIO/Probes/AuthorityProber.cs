@@ -7,7 +7,8 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Web.SocketIO.Scenarios;
-using Custos.Web.SocketIO.State;
+using Custos.Verification.State;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Probes;
 
@@ -110,7 +111,7 @@ public sealed class AuthorityProber
             }
 
             await _lab.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            var state = await new StateReader(_lab).ReadAsync(fakes.Values.Select(f => f.Key).DistinctBy(k => k.Name).ToList(), null, "main", cancellationToken).ConfigureAwait(false);
+            var state = await new StateReader(_lab.Platform()).ReadAsync(fakes.Values.Select(f => f.Key).DistinctBy(k => k.Name).ToList(), null, "main", cancellationToken).ConfigureAwait(false);
             var accepted = new List<string>();
             foreach (var result in state)
             {

@@ -6,7 +6,8 @@ using Custos.Core.Config;
 using Custos.Core.Util;
 using Custos.Web.Lab;
 using Custos.Web.SocketIO.Scenarios;
-using Custos.Web.SocketIO.State;
+using Custos.Verification.State;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -122,7 +123,7 @@ public sealed class B2Settle : WebItem
         var protocol = BotProtocolLoader.Load(lab.Workspace);
         var sqlKeys = context.Config.State.Keys.Values.Where(k => k.Source is SqlSource).ToList();
         var socketKeys = context.Config.State.Keys.Values.Where(k => k.Source is SocketSource).ToList();
-        var reader = new StateReader(lab);
+        var reader = new StateReader(lab.Platform());
         var log = new JsonArray();
         var consecutive = 0;
         var firstFailure = (string?)null;

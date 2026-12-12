@@ -196,6 +196,52 @@ public sealed class RawLogWriter : IDisposable
 /// <summary>生の記録（raw.jsonl）を読む。書きかけの最後の行は読まない。</summary>
 public static class RawLogReader
 {
+    /// <summary>最後の通し番号（ファイルの終わりの近くだけを読む。なければ 0）。</summary>
+    public static long LastSeq(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return 0;
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var length = stream.Length;
+        for (var window = 64 * 1024L; ; window *= 4)
+        {
+            var start = Math.Max(0, length - window);
+            stream.Seek(start, SeekOrigin.Begin);
+            var buffer = new byte[length - start];
+            stream.ReadExactly(buffer);
+            var text = Encoding.UTF8.GetString(buffer);
+
+            // 最後の改行より前の、完全な行のうち最後のもの（窓の先頭の行は、窓がファイルの先頭から始まるときだけ完全）
+            var end = text.LastIndexOf('\n');
+            var lines = end < 0 ? [] : text[..end].Split('\n');
+            var first = start == 0 ? 0 : 1;
+            for (var i = lines.Length - 1; i >= first; i--)
+            {
+                if (lines[i].Length == 0)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    return WebRawJson.Deserialize(lines[i])?.Seq ?? 0;
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+            }
+
+            if (start == 0)
+            {
+                return 0;
+            }
+        }
+    }
+
     /// <summary>通し番号が since より後の記録。</summary>
     public static IReadOnlyList<WebRawRecord> Read(string path, long since)
     {

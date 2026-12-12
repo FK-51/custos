@@ -1,81 +1,28 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json.Nodes;
-using Custos.Core.Conformance;
-using Custos.Core.Config;
-using Custos.Core.Judging;
-using Custos.Core.Results;
-using Custos.Core.Util;
-using Custos.Web.Lab;
+using Custos.Drivers.WebSocketIO.Wire;
+using Custos.Verification.Judges;
+using Custos.Web.Records;
 using Microsoft.Data.Sqlite;
 
-namespace Custos.Web.SocketIO.Judges;
+namespace Custos.Web.SocketIO.Adapter;
 
 /// <summary>
-/// 判定の起点（基準）。判定はこの時点より後の通信、ログ、コンテナの状態を見る。
+/// 作り替えの間だけの写し（アダプタ適合キットの作業指示書 タスク4）：過去の試行を判定し直す部品（レポートの機械チェック、検証役の感度）は、
+/// まだいままでの記録（events.jsonl）の通し番号で範囲を持っているので、その群を共通コアへ移すまで、いままでの記録から表を作る。
+/// 表と列は <see cref="RecordsDatabase"/> と同じ。移し終えたら外す。
 /// </summary>
-public sealed record JudgeBaseline(long RecordsSeq, DateTimeOffset At, string? AppStartedAt, int AppRestartCount);
-
-/// <summary>判定に必要なもの。</summary>
-public sealed class JudgeContext
-{
-    /// <summary>作る。</summary>
-    public JudgeContext(Lab.Lab lab, Run run, JudgeBaseline baseline)
-    {
-        Lab = lab;
-        Run = run;
-        Baseline = baseline;
-    }
-
-    /// <summary>検証環境。</summary>
-    public Lab.Lab Lab { get; }
-
-    /// <summary>証拠の置き場所。</summary>
-    public Run Run { get; }
-
-    /// <summary>基準。</summary>
-    public JudgeBaseline Baseline { get; }
-
-    /// <summary>設定。</summary>
-    public ConfigSet Config => Lab.Config;
-
-    /// <summary>いまの状態を基準として取る。</summary>
-    public static async Task<JudgeBaseline> CaptureAsync(Lab.Lab lab, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(lab);
-        var state = await lab.ContainerStateAsync(Containers.App(lab.Project), cancellationToken).ConfigureAwait(false);
-        return new JudgeBaseline(lab.Records.Activity().LastSeq, DateTimeOffset.UtcNow, state["started_at"]?.GetValue<string>(), state["restart_count"]?.GetValue<int>() ?? 0);
-    }
-
-    /// <summary>証拠の JSON を書く。</summary>
-    public string Write(string name, JsonNode? node) =>
-        Run.WriteText($"evidence/{name}-{Guid.NewGuid().ToString("N")[..8]}.json", node?.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) ?? "null");
-
-    /// <summary>証拠の相対パス。</summary>
-    public string Rel(string path) => Path.GetRelativePath(Run.Dir, path);
-}
-
-/// <summary>判定器。</summary>
-public interface IJudge
-{
-    /// <summary>名前。</summary>
-    string Name { get; }
-
-    /// <summary>判定する。</summary>
-    Task<JudgeReport> JudgeAsync(JudgeContext context, CancellationToken cancellationToken);
-}
-
-/// <summary>
+/// <remarks>
 /// 通信の記録を、SQL で調べられる表にする（送信された状態の不変条件、写しの突き合わせ。設計書 第25.3節）。
 /// 表：sent（サーバーからクライアント）、recv（クライアントからサーバー）、http。payload は最初の引数の JSON（json_extract で読む）。
 /// cross_sql では、アプリの DB の複製を app として添付する。
-/// </summary>
-public sealed class RecordsDatabase : IDisposable
+/// </remarks>
+public sealed class LegacyRecordsDatabase : IDisposable
 {
     private readonly SqliteConnection _connection;
     private readonly string? _appCopy;
 
-    private RecordsDatabase(SqliteConnection connection, string? appCopy)
+    private LegacyRecordsDatabase(SqliteConnection connection, string? appCopy)
     {
         _connection = connection;
         _appCopy = appCopy;
@@ -84,21 +31,13 @@ public sealed class RecordsDatabase : IDisposable
     /// <summary>接続。</summary>
     public SqliteConnection Connection => _connection;
 
-    /// <summary>記録から作る。withApp なら、アプリの DB の整合の取れた複製を app として添付する。</summary>
-    public static Task<RecordsDatabase> BuildAsync(Lab.Lab lab, long sinceSeq, bool withApp, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(lab);
-        return BuildAsync(lab, lab.Records, sinceSeq, null, withApp, cancellationToken);
-    }
-
     /// <summary>
     /// 指定した記録（セッション）の、sinceSeq より後・untilSeq まで（null なら最後まで）から作る。
     /// 過去の試行のレポートを判定し直すとき（抜き取り検証）は、そのレポートのセッションと範囲を渡す。
     /// いまの検証環境の記録を使うと、別の試行（後のカナリアなど）の通信まで判定してしまう。
     /// </summary>
-    public static async Task<RecordsDatabase> BuildAsync(Lab.Lab lab, Records.RecordStore store, long sinceSeq, long? untilSeq, bool withApp, CancellationToken cancellationToken)
+    public static async Task<LegacyRecordsDatabase> BuildAsync(Lab.Lab? lab, RecordStore store, long sinceSeq, long? untilSeq, bool withApp, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
         ArgumentNullException.ThrowIfNull(store);
         var connection = new SqliteConnection("Data Source=:memory:");
         connection.Open();
@@ -178,7 +117,7 @@ public sealed class RecordsDatabase : IDisposable
 
         transaction.Commit();
         string? appCopy = null;
-        if (withApp)
+        if (withApp && lab != null)
         {
             var name = "judge-" + Guid.NewGuid().ToString("N")[..12];
             var ops = await lab.OpsAsync(cancellationToken).ConfigureAwait(false);
@@ -190,7 +129,7 @@ public sealed class RecordsDatabase : IDisposable
             attach.ExecuteNonQuery();
         }
 
-        return new RecordsDatabase(connection, appCopy);
+        return new LegacyRecordsDatabase(connection, appCopy);
     }
 
     /// <summary>違反している行を返す SQL を実行する。</summary>
@@ -227,19 +166,13 @@ public sealed class RecordsDatabase : IDisposable
     }
 }
 
-/// <summary>計時の補助。</summary>
-internal static class Timing
+/// <summary>作り替えの間だけ：いままでの記録の、アプリから利用者へのイベントを、送られた状態の路の判定に渡す形にする。</summary>
+public static class LegacySent
 {
-    public static double Ms(Stopwatch stopwatch) => Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1);
-}
-
-/// <summary>判定の結果を作る補助。</summary>
-internal static class Report
-{
-    public static JudgeReport Of(string judge, IEnumerable<Finding> findings, Stopwatch stopwatch) =>
-        new(judge, true, null, findings.ToList(), Timing.Ms(stopwatch));
-
-    public static JudgeReport Skip(string judge, string reason) => new(judge, false, reason, [], 0);
-
-    public static Evidence Evidence(JudgeContext context, string description, string path) => new(description, context.Rel(path));
+    /// <summary>記録のすべての s2c のイベント（いままでの SentSchemaJudge(store) と同じく、はじめから）。</summary>
+    public static IReadOnlyList<SentMessage> From(RecordStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        return store.Events(0, "s2c").Select(e => new SentMessage(e.EventName, e.Args?.DeepClone())).ToList();
+    }
 }

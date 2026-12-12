@@ -175,7 +175,7 @@
 
 ### 4.2 正規化
 
-JSON のキーは UTF-16 の符号単位の順、数値は倍精度で ECMAScript の Number::toString と同じ形、文字列は JSON.stringify と同じ逃がし方、64KiB を超える中身は大きさと SHA-256 だけ。詳しくは `kit/spec/facts.md`。
+JSON のキーは UTF-16 の符号単位の順、数値は倍精度で ECMAScript の Number::toString と同じ形、文字列は JSON.stringify と同じ逃がし方、1MiB を超える中身は大きさと SHA-256 だけ（Socket.IO の既定の上限と同じ）。詳しくは `kit/spec/facts.md`。
 
 ### 4.3 契約
 

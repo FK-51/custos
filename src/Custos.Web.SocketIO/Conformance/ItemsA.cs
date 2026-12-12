@@ -4,7 +4,8 @@ using Custos.Core.Conformance;
 using Custos.Core.Config;
 using Custos.Core.Util;
 using Custos.Web.Lab;
-using Custos.Web.SocketIO.State;
+using Custos.Verification.State;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -134,7 +135,7 @@ public sealed class A3StateReadable : WebItem
             }
         }
 
-        var reader = new StateReader(lab);
+        var reader = new StateReader(lab.Platform());
         var needsBrowser = config.State.Keys.Values.Any(k => k.Source is DomSource);
         var browser = needsBrowser ? await AgentAsync(context, "browser", cancellationToken).ConfigureAwait(false) : null;
         var results = await reader.ReadAsync(config.State.Keys.Values.ToList(), browser, "main", cancellationToken).ConfigureAwait(false);

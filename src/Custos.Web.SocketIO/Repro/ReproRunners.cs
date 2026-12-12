@@ -6,8 +6,9 @@ using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Scenarios;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Repro;
 
@@ -196,7 +197,7 @@ public sealed class TimeProber
         {
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             await _lab.TestApiAsync("POST", "/__verify/clock", new JsonObject { ["action"] = "resume" }, cancellationToken).ConfigureAwait(false);
-            var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+            var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
             var runner = new ScenarioRunner(_lab, _run, _log);
             var result = await runner.RunAsync(Scenario.Load(setup), cancellationToken).ConfigureAwait(false);
             if (!result.Ok)
@@ -247,7 +248,7 @@ public sealed class TimeProber
             var currentEvents = await client.CallObjectAsync("user.events", new JsonObject { ["user"] = current, ["since"] = cursorCurrent }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             var nextRequests = (otherEvents["events"] as JsonArray ?? []).Count(e => e?["event"]?.GetValue<string>() == choiceEvent);
             var repeatRequests = (currentEvents["events"] as JsonArray ?? []).Count(e => e?["event"]?.GetValue<string>() == choiceEvent);
-            var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab, _run, baseline), [new AppHealthJudge(), new LogJudge(), new InvariantJudge()], cancellationToken).ConfigureAwait(false);
+            var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), [new AppHealthJudge(), new LogJudge(), new InvariantJudge()], cancellationToken).ConfigureAwait(false);
             var judgeFindings = judges.SelectMany(r => r.Findings).Where(f => f.Stage == 1).ToList();
             var round = new JsonObject
             {
@@ -310,12 +311,12 @@ public sealed class DisruptionProber
         {
             var name = Path.GetFileNameWithoutExtension(file);
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+            var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
             var scenario = Scenario.Load(file);
             var result = await new ScenarioRunner(_lab, _run, _log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
             _run.WriteJson($"disruption/{name}.json", JsonNode.Parse(Json.SerializeCompact(result)));
             await _lab.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-            var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+            var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
             var judged = judges.SelectMany(r => r.Findings).Where(f => !(f.Rule is "restart" or "crash" && scenario.Steps.Any(s => s.Kind == "restart_app"))).ToList();
             summary.Add(new JsonObject { ["scenario"] = name, ["ok"] = result.Ok, ["error"] = result.Error, ["judge_findings"] = judged.Count });
             if (!result.Ok)

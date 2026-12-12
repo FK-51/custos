@@ -35,6 +35,23 @@ public static class WebDriverContext
             log);
     }
 
+    /// <summary>
+    /// 過去のセッションの事実を読むためのもの（過去の試行の証拠を判定し直すとき）。利用者として話す部品と管理側の口は使えない（呼ぶと例外）。
+    /// </summary>
+    public static DriverContext ForSession(Lab.Lab lab, string session, Action<string> log)
+    {
+        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentException.ThrowIfNullOrEmpty(session);
+        var records = Path.Combine(lab.Workspace.RecordsDir, session);
+        return new DriverContext(
+            new WebRawRecords(records),
+            new ClosedUserAgents(),
+            new ClosedManagementChannel(),
+            Path.Combine(lab.Workspace.DataDir, "driver", session),
+            Settings(lab.Config, lab.PublicUrl, "past"),
+            log);
+    }
+
     /// <summary>ドライバの設定。テスト用API は、app.yaml で http を宣言し、テスト用ビルドで起動しているときだけある。</summary>
     public static DriverSettings Settings(ConfigSet config, Uri publicUrl, string buildKind)
     {
@@ -76,6 +93,20 @@ public sealed class WebRawRecords : IRawRecords
         RawStreams.Control => ControlLog.Read(Path.Combine(_records, "control.jsonl"), since),
         _ => [],
     };
+}
+
+/// <summary>過去のセッションでは、利用者として話せない。</summary>
+internal sealed class ClosedUserAgents : IUserAgents
+{
+    public Task<JsonNode?> CallAsync(string via, string method, JsonObject parameters, TimeSpan timeout, CancellationToken cancellationToken) =>
+        throw new CustosException("過去のセッションの事実を読むためのドライバでは、利用者として話せません");
+}
+
+/// <summary>過去のセッションでは、管理側からアプリを呼べない。</summary>
+internal sealed class ClosedManagementChannel : IManagementChannel
+{
+    public Task<ManagementResponse> RequestAsync(ManagementPort port, string method, string path, JsonObject? body, TimeSpan timeout, CancellationToken cancellationToken) =>
+        throw new CustosException("過去のセッションの事実を読むためのドライバでは、アプリを呼べません");
 }
 
 /// <summary>利用者として話す部品を呼ぶ口：honest は client-1、attacker は attacker-1 のコンテナ。</summary>

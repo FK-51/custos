@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    共通コア（アダプタ適合キットの作業指示書 第4.1節）：判定器、検査、AI の役、校正、性能、適合テスト、適合キット。
+    プラットフォームに依らない。ドライバの事実（Custos.Core.Facts）と、基盤の契約（Custos.Core.Foundations）だけを読み、
+    プロトコルの形（Socket.IO のパケットなど）を直接読まない。
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Custos.Core/Custos.Core.csproj" />
+    <ProjectReference Include="../Custos.Statistics/Custos.Statistics.csproj" />
+    <ProjectReference Include="../Custos.Registry/Custos.Registry.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Custos.Web.SocketIO" />
+    <InternalsVisibleTo Include="Custos.Web.SocketIO.Tests" />
+    <InternalsVisibleTo Include="Custos.Verification.Tests" />
+  </ItemGroup>
+</Project>

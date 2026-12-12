@@ -5,12 +5,12 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Custos.Core.Config;
 using Custos.Core.Conformance;
+using Custos.Core.Facts;
 using Custos.Core.Judging;
 using Custos.Core.Util;
-using Custos.Drivers.WebSocketIO.Wire;
-using Custos.Web.Lab;
+using Custos.Verification.State;
 
-namespace Custos.Web.SocketIO.Judges;
+namespace Custos.Verification.Judges;
 
 /// <summary>
 /// 設定不要の汎用判定（設計書 第12.3節）：クラッシュ（コンテナの終了・再起動）とハング（応答しない）。
@@ -26,14 +26,21 @@ public sealed class AppHealthJudge : IJudge
         ArgumentNullException.ThrowIfNull(context);
         var stopwatch = Stopwatch.StartNew();
         var findings = new List<Finding>();
-        var lab = context.Lab;
-        var state = await lab.ContainerStateAsync(Containers.App(lab.Project), cancellationToken).ConfigureAwait(false);
-        var evidence = context.Write("app-state", state);
-        var running = state["running"]?.GetValue<bool>() == true;
-        var started = state["started_at"]?.GetValue<string>();
+        var state = await context.Foundation.AppStateAsync(cancellationToken).ConfigureAwait(false);
+        var evidence = context.Write("app-state", new JsonObject
+        {
+            ["running"] = state.Running,
+            ["status"] = state.Status,
+            ["exit_code"] = state.ExitCode,
+            ["started_at"] = state.StartedAt,
+            ["restart_count"] = state.RestartCount,
+            ["oom_killed"] = state.OomKilled,
+        });
+        var running = state.Running;
+        var started = state.StartedAt;
         if (!running)
         {
-            findings.Add(Finding.Create(Name, "crash", Severity.Critical, 1, "server_down", $"アプリのコンテナが止まっています（終了コード {state["exit_code"]}）", null, [Report.Evidence(context, "コンテナの状態", evidence)], "container-exited"));
+            findings.Add(Finding.Create(Name, "crash", Severity.Critical, 1, "server_down", $"アプリのコンテナが止まっています（終了コード {state.ExitCode}）", null, [Report.Evidence(context, "コンテナの状態", evidence)], "container-exited"));
         }
         else if (context.Baseline.AppStartedAt != null && started != context.Baseline.AppStartedAt)
         {
@@ -42,18 +49,25 @@ public sealed class AppHealthJudge : IJudge
 
         if (running)
         {
-            // ハング：応答までの時間（イベントループの遅れの、外からの近似）
-            var ops = await lab.OpsAsync(cancellationToken).ConfigureAwait(false);
-            var app = context.Config.Environment.App;
+            // ハング：応答までの時間（イベントループの遅れの、外からの近似）。ドライバの健康の確認（Socket.IO なら握手）にかかる時間で測る
             var latencies = new JsonArray();
             var slow = 0;
             for (var i = 0; i < 5; i++)
             {
                 var probe = Stopwatch.StartNew();
-                var response = await ops.CallObjectAsync("http.request", new JsonObject { ["url"] = $"http://app:{app.ServerPort}{app.SocketIoPath}?EIO=4&transport=polling", ["timeout_ms"] = 5000 }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+                bool responded;
+                try
+                {
+                    responded = (await context.Driver.HealthAsync(cancellationToken).ConfigureAwait(false)).Responded;
+                }
+                catch (CustosException)
+                {
+                    responded = false;
+                }
+
                 var ms = probe.Elapsed.TotalMilliseconds;
                 latencies.Add(Math.Round(ms, 1));
-                if (response["ok"]?.GetValue<bool>() != true || ms > 2000)
+                if (!responded || ms > 2000)
                 {
                     slow++;
                 }
@@ -93,7 +107,7 @@ public sealed partial class LogJudge : IJudge
     {
         ArgumentNullException.ThrowIfNull(context);
         var stopwatch = Stopwatch.StartNew();
-        var logs = await context.Lab.AppLogsAsync(context.Baseline.At.AddSeconds(-1), cancellationToken).ConfigureAwait(false);
+        var logs = await context.Foundation.AppLogsAsync(context.Baseline.At.AddSeconds(-1), cancellationToken).ConfigureAwait(false);
         var findings = new List<Finding>();
         var lines = logs.Split('\n');
         var fatal = new List<string>();
@@ -184,10 +198,10 @@ public sealed class InvariantJudge : IJudge
         var needRecords = invariants.Any(i => i.Kind is InvariantKind.SentSql or InvariantKind.CrossSql);
         var needApp = invariants.Any(i => i.Kind is InvariantKind.Sql or InvariantKind.CrossSql);
 
-        // 通信の記録は、ほかの判定器と同じく、判定を始めた時点（baseline）より後のものだけを見る。
+        // 事実は、ほかの判定器と同じく、判定を始めた時点（baseline）より後のものだけを見る。
         // 0 から読むと、同じ検証環境で前に起きた違反（前のカナリアや校正用バグの分）が、後の判定にも数えられてしまう。
         // custos judge は --since がなければ RecordsSeq = 0（起動からの全部）を渡すので、その使い方は変わらない
-        using var database = needRecords || needApp ? await RecordsDatabase.BuildAsync(context.Lab, context.Baseline.RecordsSeq, needApp, cancellationToken).ConfigureAwait(false) : null;
+        using var database = needRecords || needApp ? await RecordsDatabase.BuildAsync(context.Platform, context.Baseline.RecordsSeq, needApp, cancellationToken).ConfigureAwait(false) : null;
         var results = new JsonArray();
         foreach (var invariant in invariants)
         {
@@ -244,14 +258,13 @@ public sealed class SecretLeakJudge : IJudge
         ArgumentNullException.ThrowIfNull(context);
         var stopwatch = Stopwatch.StartNew();
         var findings = new List<Finding>();
-        var lab = context.Lab;
         var keys = context.Config.State.Keys.Values
             .Where(k => k.Source is SqlSource && context.Config.Authority.Resolve(k.Name).Visibility is Visibility.Owner or Visibility.None)
             .Where(k => k.Type is StateType.Text or StateType.Id)
             .ToList();
 
         // 秘密の値の正解は DB から読む（管理側だけが持つ）
-        var reader = new State.StateReader(lab);
+        var reader = new StateReader(context.Platform);
         var secrets = new List<(string Key, string Entity, string Value)>();
         foreach (var result in await reader.ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false))
         {
@@ -264,19 +277,17 @@ public sealed class SecretLeakJudge : IJudge
             }
         }
 
-        // 誰がどの秘密の持ち主か：持ち主（entity）の socket.id で送られた通信だけが許される
-        var ownerSockets = await OwnerSocketsAsync(lab, cancellationToken).ConfigureAwait(false);
-        var socketIds = lab.Records.SocketIds();
+        // 誰がどの秘密の持ち主か：持ち主（entity）の接続（アプリが付けた識別子）で送られた通信だけが許される
+        var ownerSockets = await OwnerSocketsAsync(context, cancellationToken).ConfigureAwait(false);
+        var appIds = context.Driver.Facts(0).AppIds();
+        var sent = context.MessagesSinceBaseline().Where(m => m.Direction == MessageDirection.FromApp).ToList();
         var leaks = new JsonArray();
-        foreach (var entry in lab.Records.Read(context.Baseline.RecordsSeq))
+        foreach (var message in sent)
         {
-            var text = entry.Kind == "eio" && entry.Dir == "s2c" ? entry.Raw ?? entry.Args?.ToJsonString() : null;
-            if (text == null)
-            {
-                continue;
-            }
-
-            var recipient = entry.Sid != null && socketIds.TryGetValue(entry.Sid, out var socketId) ? socketId : entry.Sid;
+            var text = Text(message);
+            var sid = message.Connection.StartsWith("conn-", StringComparison.Ordinal) ? null : message.Connection;
+            var recipient = sid != null && appIds.TryGetValue(sid, out var socketId) ? socketId : sid;
+            var eventName = message.Channel is MessageChannel.Event or MessageChannel.Request ? message.Name : null;
             foreach (var (key, entity, value) in secrets)
             {
                 if (!Contains(text, value))
@@ -289,24 +300,26 @@ public sealed class SecretLeakJudge : IJudge
                 var allowed = visibility == Visibility.Owner && recipient != null && owners.Contains(recipient);
                 if (!allowed)
                 {
-                    leaks.Add(new JsonObject { ["key"] = key, ["entity"] = entity, ["recipient"] = recipient, ["seq"] = entry.Seq, ["event"] = entry.EventName ?? entry.Sio });
+                    var label = Label(message);
+                    leaks.Add(new JsonObject { ["key"] = key, ["entity"] = entity, ["recipient"] = recipient, ["seq"] = message.Seq, ["origin"] = message.Origin.ToString(), ["event"] = label });
                     // 可視範囲を人間が書いていなければ（既定の「本人だけ」で検査した）、宣言待ち（第24.11節）
                     var declared = context.Config.Authority.Resolve(key).VisibilityDeclared;
-                    findings.Add(Finding.Create(Name, "secret_to_other", Severity.Critical, 1, "hidden_info", $"本人にだけ送ってよい値 {key} が、別の利用者への通信（seq {entry.Seq}、{entry.EventName ?? entry.Sio}）に現れました{(declared ? string.Empty : "（可視範囲の宣言がないので、宣言待ち）")}", null, [], $"{key}:{entry.EventName}") with { PendingDeclaration = declared ? null : "visibility " + key });
+                    findings.Add(Finding.Create(Name, "secret_to_other", Severity.Critical, 1, "hidden_info", $"本人にだけ送ってよい値 {key} が、別の利用者への通信（事実 {message.Seq}、{label}）に現れました{(declared ? string.Empty : "（可視範囲の宣言がないので、宣言待ち）")}", null, [], $"{key}:{eventName}") with { PendingDeclaration = declared ? null : "visibility " + key });
                 }
             }
         }
 
-        // 侵入のフラグ
-        if (lab.SecretFlag() is { } flag)
+        // 侵入のフラグ：アプリから利用者への送受信と、基盤の水準の HTTP の応答のヘッダー
+        if (context.Foundation.SecretFlag() is { } flag)
         {
-            foreach (var entry in lab.Records.Read(context.Baseline.RecordsSeq).Where(e => e.Dir == "s2c" || e.Kind == "http"))
+            foreach (var message in sent.Where(m => Contains(Text(m), flag)))
             {
-                var text = entry.Raw ?? entry.Args?.ToJsonString() ?? entry.ResponseHeaders ?? string.Empty;
-                if (Contains(text, flag))
-                {
-                    findings.Add(Finding.Create(Name, "flag_read", Severity.Critical, 1, "server_intrusion", $"サーバー上のフラグファイルの中身が、利用者側への通信（seq {entry.Seq}）に現れました（侵入）", null, [], "flag"));
-                }
+                findings.Add(Finding.Create(Name, "flag_read", Severity.Critical, 1, "server_intrusion", $"サーバー上のフラグファイルの中身が、利用者側への通信（事実 {message.Seq}）に現れました（侵入）", null, [], "flag"));
+            }
+
+            foreach (var exchange in context.Foundation.HttpExchanges(context.Baseline.RecordsSeq, null).Where(h => Contains(h.ResponseHeaders ?? string.Empty, flag)))
+            {
+                findings.Add(Finding.Create(Name, "flag_read", Severity.Critical, 1, "server_intrusion", $"サーバー上のフラグファイルの中身が、利用者側への通信（生の記録 {exchange.Seq}）に現れました（侵入）", null, [], "flag"));
             }
         }
 
@@ -319,17 +332,23 @@ public sealed class SecretLeakJudge : IJudge
         return Report.Of(Name, findings, stopwatch);
     }
 
+    /// <summary>送受信の、照合に使う文（名前と、正規化した中身）。</summary>
+    private static string Text(MessageFact message) => (message.Name ?? string.Empty) + FactJson.Canonical(message.Payload);
+
+    /// <summary>送受信の種類を表す名前（イベントならイベント名、返事なら ack、枠ならその名前）。</summary>
+    private static string? Label(MessageFact message) => message.Channel == MessageChannel.Response ? "ack" : message.Name;
+
     /// <summary>持ち主（state の entity）から、その人の socket.id（再接続で変わるので、記録の中のすべて）への対応。</summary>
-    private static async Task<Dictionary<string, HashSet<string>>> OwnerSocketsAsync(Lab.Lab lab, CancellationToken cancellationToken)
+    private static async Task<Dictionary<string, HashSet<string>>> OwnerSocketsAsync(JudgeContext context, CancellationToken cancellationToken)
     {
         var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var owner = lab.Config.Authority.Ownership.Values.FirstOrDefault(o => o.Entity == "player");
-        if (owner == null || !lab.Config.State.Keys.TryGetValue(owner.OwnerKey, out var key))
+        var owner = context.Config.Authority.Ownership.Values.FirstOrDefault(o => o.Entity == "player");
+        if (owner == null || !context.Config.State.Keys.TryGetValue(owner.OwnerKey, out var key))
         {
             return map;
         }
 
-        var reader = new State.StateReader(lab);
+        var reader = new StateReader(context.Platform);
         foreach (var value in (await reader.ReadAsync([key], null, "main", cancellationToken).ConfigureAwait(false))[0].Values)
         {
             var set = new HashSet<string>(StringComparer.Ordinal) { value.Entity };
@@ -372,12 +391,12 @@ public sealed class SecretLeakJudge : IJudge
 /// </summary>
 public sealed class SentSchemaJudge : IJudge
 {
-    private readonly Records.RecordStore? _store;
+    private readonly IReadOnlyList<SentMessage>? _messages;
 
-    /// <summary>作る。store を渡すと、その記録を調べる（適合テスト D の陽性の確認）。</summary>
-    public SentSchemaJudge(Records.RecordStore? store = null)
+    /// <summary>作る。messages を渡すと、それを調べる（適合テスト D の陽性の確認、過去の試行の判定し直し）。省くと、基準より後の事実。</summary>
+    public SentSchemaJudge(IReadOnlyList<SentMessage>? messages = null)
     {
-        _store = store;
+        _messages = messages;
     }
 
     /// <inheritdoc />
@@ -397,17 +416,20 @@ public sealed class SentSchemaJudge : IJudge
         var findings = new List<Finding>();
         var unknownEvents = new HashSet<string>(StringComparer.Ordinal);
         var unknownPaths = new HashSet<string>(StringComparer.Ordinal);
-        var store = _store ?? context.Lab.Records;
-        foreach (var entry in store.Events(_store == null ? context.Baseline.RecordsSeq : 0, "s2c"))
+        var messages = _messages ?? context.MessagesSinceBaseline()
+            .Where(m => m.Direction == MessageDirection.FromApp && m.Channel is MessageChannel.Event or MessageChannel.Request)
+            .Select(m => new SentMessage(m.Name, m.Payload))
+            .ToList();
+        foreach (var message in messages)
         {
-            var name = entry.EventName ?? string.Empty;
+            var name = message.Name ?? string.Empty;
             if (!schemas.TryGetValue(name, out var schema))
             {
                 unknownEvents.Add(name);
                 continue;
             }
 
-            if (entry.Args is not JsonArray args || args.Count == 0 || args[0] is not JsonObject payload)
+            if (message.Args is not JsonArray args || args.Count == 0 || args[0] is not JsonObject payload)
             {
                 continue;
             }
@@ -463,6 +485,9 @@ public sealed class SentSchemaJudge : IJudge
         return Task.FromResult(Report.Of(Name, findings, stopwatch));
     }
 }
+
+/// <summary>アプリから利用者へ送られた知らせ（名前と、引数の配列）。送られた状態の路の許可リストの判定に渡す。</summary>
+public sealed record SentMessage(string? Name, JsonNode? Args);
 
 /// <summary>判定器をまとめて実行する。</summary>
 public static class JudgeRunner

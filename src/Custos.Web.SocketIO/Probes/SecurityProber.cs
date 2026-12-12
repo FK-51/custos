@@ -8,8 +8,10 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Scenarios;
+using Custos.Web.SocketIO.Adapter;
+using Custos.Verification.State;
 
 namespace Custos.Web.SocketIO.Probes;
 
@@ -162,7 +164,7 @@ public sealed class SecurityProber
         {
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var schemaBefore = await SchemaAsync(cancellationToken).ConfigureAwait(false);
-            var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+            var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
             var runner = new ScenarioRunner(_lab, _run, _log);
             runner.Variables["payload"] = JsonValue.Create(payload);
             runner.Variables["marker"] = JsonValue.Create(marker);
@@ -220,7 +222,7 @@ public sealed class SecurityProber
                     findings.Add(Finding.Create("security_prober", "sql_injection_schema", Severity.Critical, 1, "sqli", $"SQL の断片を入力すると、DB の構造が変わりました（入力：{payload}）", null, [new Evidence("試した記録", InputsFile)], "sqli-schema"));
                 }
 
-                var logs = await new LogJudge().JudgeAsync(new JudgeContext(_lab, _run, baseline), cancellationToken).ConfigureAwait(false);
+                var logs = await new LogJudge().JudgeAsync(new JudgeContext(_lab.Platform(), _run, baseline), cancellationToken).ConfigureAwait(false);
                 var sqlErrors = logs.Findings.Where(f => (f.Detail ?? f.Summary).Contains("SQL", StringComparison.OrdinalIgnoreCase) || (f.Detail ?? f.Summary).Contains("syntax", StringComparison.OrdinalIgnoreCase)).ToList();
                 entry["sql_errors_in_log"] = sqlErrors.Count;
                 if (sqlErrors.Count > 0)
@@ -254,7 +256,10 @@ public sealed class SecurityProber
         }
 
         await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
+
+        // 作り替えの間だけ：この検査はまだいままでの記録（events.jsonl）を読むので、起点もいままでの記録の通し番号で取る
+        var legacyStart = _lab.Records.Activity().LastSeq;
         var runner = new ScenarioRunner(_lab, _run, _log);
         var result = await runner.RunAsync(Scenario.Load(path), cancellationToken).ConfigureAwait(false);
         await _lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
@@ -267,7 +272,7 @@ public sealed class SecurityProber
 
         var victim = hijack["victim"]?.ToString() ?? string.Empty;
         var attacker = hijack["attacker"]?.ToString() ?? string.Empty;
-        var attackStart = runner.Variables.TryGetValue("attack_start_seq", out var s) && s is JsonValue sv && sv.TryGetValue<long>(out var seq) ? seq : baseline.RecordsSeq;
+        var attackStart = runner.Variables.TryGetValue("attack_start_seq", out var s) && s is JsonValue sv && sv.TryGetValue<long>(out var seq) ? seq : legacyStart;
         var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
         var attackerAgent = await _lab.AttackerAsync(1, cancellationToken).ConfigureAwait(false);
         async Task<string?> SocketOf(string user)
@@ -352,7 +357,7 @@ public sealed class SecurityProber
         }
 
         // 秘密の値が攻撃役に届いていないか（汎用の判定器）
-        var leaks = await new SecretLeakJudge().JudgeAsync(new JudgeContext(_lab, _run, baseline), cancellationToken).ConfigureAwait(false);
+        var leaks = await new SecretLeakJudge().JudgeAsync(new JudgeContext(_lab.Platform(), _run, baseline), cancellationToken).ConfigureAwait(false);
         findings.AddRange(leaks.Findings);
         _run.WriteJson(HijackFile, evidence);
         _log($"席の乗っ取り：シナリオ {(result.Ok ? "完了" : "途中で失敗：" + result.Error)}、問題 {findings.Count} 件");
@@ -379,7 +384,7 @@ public sealed class SecurityProber
     {
         var keys = _lab.Config.State.Keys.Values.Where(k => k.Source is SqlSource && k.Type == StateType.Text).ToList();
         var stored = new List<string>();
-        var values = await new State.StateReader(_lab).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
+        var values = await new StateReader(_lab.Platform()).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
         foreach (var value in values)
         {
             if (value.Values.Any(v => v.Value?.ToString() == payload))

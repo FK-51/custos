@@ -6,10 +6,11 @@ using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
 using Custos.Web.Records;
 using Custos.Web.SocketIO.Scenarios;
-using Custos.Web.SocketIO.State;
+using Custos.Verification.State;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Probes;
 
@@ -152,7 +153,7 @@ public sealed class PhaseProber
     {
         var before = await SnapshotAsync(cancellationToken).ConfigureAwait(false);
         var cursor = _lab.Records.Activity().LastSeq;
-        var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
         var args = templates.TryGetValue(eventName, out var template) ? (JsonArray)template.DeepClone() : new JsonArray(new JsonObject { ["roomId"] = "{room}" });
         // 送り手ごとの値：{me} は送り手の利用者、{me_*} は準備で覚えた「<利用者>_*」（例：{me_token} は送り手自身のトークン）
         var mine = new Dictionary<string, JsonNode?>(variables, StringComparer.Ordinal) { ["me"] = JsonValue.Create(user) };
@@ -173,7 +174,7 @@ public sealed class PhaseProber
         }
 
         await _lab.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-        var health = await new AppHealthJudge().JudgeAsync(new JudgeContext(_lab, _run, baseline), cancellationToken).ConfigureAwait(false);
+        var health = await new AppHealthJudge().JudgeAsync(new JudgeContext(_lab.Platform(), _run, baseline), cancellationToken).ConfigureAwait(false);
         if (health.Findings.Any(f => f.Category == "server_down"))
         {
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
@@ -191,7 +192,7 @@ public sealed class PhaseProber
     {
         var volatileKeys = _lab.Config.State.Determinism.Volatile.ToHashSet(StringComparer.Ordinal);
         var keys = _lab.Config.State.Keys.Values.Where(k => k.Source is SqlSource or SocketSource && !volatileKeys.Contains(k.Name)).ToList();
-        var results = await new StateReader(_lab).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
+        var results = await new StateReader(_lab.Platform()).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var result in results)
         {

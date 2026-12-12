@@ -7,10 +7,11 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Statistics;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
 using Custos.Web.Lab;
 using Custos.Web.SocketIO.Scenarios;
-using Custos.Web.SocketIO.State;
+using Custos.Verification.State;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Calibration;
 
@@ -96,9 +97,9 @@ public sealed class SeedChecker
 
             // 自明すぎないか：起動直後に何もしないで判定する
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            var idleBaseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+            var idleBaseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
             await Task.Delay(2000, cancellationToken).ConfigureAwait(false);
-            var idle = await JudgeRunner.RunAsync(new JudgeContext(_lab, _run, idleBaseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+            var idle = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, idleBaseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
             var trivial = idle.SelectMany(r => r.Findings).Any(f => f.Stage == 1 && f.Category != "coverage");
 
             // 山札を順に試し、効き目が出た最初のものを使う。どれでも出なければ、1通り目の結果を残す
@@ -163,10 +164,10 @@ public sealed class SeedChecker
         // 決定性の測定と同じ読み方（シードと時計の固定、この回の通信の記録だけ、{run} の固定）で状態を読む。
         // 以前は時計も {run} も固定せず、socket の値に検証環境の起動からの通信をすべて混ぜていたので、同じビルドでも毎回ハッシュが変わっていた
         // （実際に食い違ったのは、利用者の名前「bob-<乱数>」だった）
-        var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
         // {run}（利用者の名前などに使う）は、ScenarioRunner の既定では毎回の乱数なので、決定性の測定と同じく固定する
         var once = await new Determinism.DeterminismRunner(_lab, _run).RunOnceAsync(Scenario.Load(seed.ConfirmPath), rngSeed, cancellationToken, new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["run"] = JsonValue.Create("seed") }).ConfigureAwait(false);
-        var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+        var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = judges.SelectMany(r => r.Findings).Where(f => f.Stage == 1 && f.Category != "coverage").Select(f => $"{f.Judge}:{f.Rule}").Distinct(StringComparer.Ordinal).ToList();
         var normalized = Determinism.DeterminismRunner.Normalize(once.State, _lab.Config.State.Determinism, once.ConnectionOrder);
         var stateHash = Hashing.Sha256Hex(Json.Canonical(Determinism.DeterminismRunner.StateNode(normalized)));

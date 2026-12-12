@@ -98,9 +98,9 @@ public sealed class WebSocketIODriver : IDriver
     {
         // Engine.IO の握手（ポーリングの最初の GET）が通るか。管理側からアプリのポートへ直接送る
         var path = _context.Settings.ProtocolPath + "?EIO=4&transport=polling";
-        var response = await _context.Management.RequestAsync(ManagementPort.App, "GET", path, null, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        var response = await _context.Management.RequestAsync(ManagementPort.App, "GET", path, null, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
         var ok = response.Status == 200 && (response.Text ?? string.Empty).StartsWith('0');
-        return new DriverHealth(ok, ok ? "Engine.IO の握手が通りました" : $"Engine.IO の握手が通りません（{response.Status}）：{Excerpt(response.Text)}");
+        return new DriverHealth(ok, response.Status > 0, ok ? "Engine.IO の握手が通りました" : $"Engine.IO の握手が通りません（{response.Status}）：{Excerpt(response.Text)}");
     }
 
     /// <inheritdoc />

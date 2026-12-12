@@ -188,8 +188,8 @@ public sealed class ProxyServer : IDisposable
                                 continue;
                             case "drop_connection":
                                 _sink.Write(HttpEntry(conn, clientAddress, request, null, 0, string.Empty, 0, 0, null, stopwatch, blocked: false, rule.Name), activity: true);
-                                Raw(RequestRecord(conn, clientAddress, request, null, null, 0, keep: false));
-                                Raw(new WebRawRecord { Type = RawRecordTypes.Note, Event = "drop", Conn = conn, Client = clientAddress, Dir = "c2s", Injected = rule.Name });
+                                var droppedSeq = Raw(RequestRecord(conn, clientAddress, request, null, null, 0, keep: false));
+                                Raw(ResponseRecord(conn, clientAddress, request, droppedSeq, 0, string.Empty, null, 0, null, stopwatch, keep: false, rule.Name, blocked: false));
                                 return;
                         }
                     }

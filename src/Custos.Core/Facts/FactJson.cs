@@ -13,13 +13,16 @@ namespace Custos.Core.Facts;
 ///   倍精度で表せない値（非常に大きな整数など）は、倍精度に丸めた値になる。
 /// - 文字列は JSON.stringify と同じ形で書く（" と \ と制御文字だけを逃がし、ほかの文字はそのまま。対になっていないサロゲートは \uXXXX）。
 /// - 空白は入れない。
-/// - 正規化した文字列の UTF-8 が <see cref="MaxInlineBytes"/> を超える中身は、事実に入れず、大きさとハッシュだけを持つ。
+/// - 正規化した文字列の UTF-8 が <see cref="MaxInlineBytes"/>（1MiB）を超える中身は、事実に入れず、大きさとハッシュだけを持つ。
 /// - バイナリは {"_binary_b64": "&lt;base64&gt;"} の形で表す（Socket.IO の添付など）。
 /// </summary>
 public static class FactJson
 {
-    /// <summary>事実に中身をそのまま入れる上限（正規化した UTF-8 のバイト数）。</summary>
-    public const int MaxInlineBytes = 64 * 1024;
+    /// <summary>
+    /// 事実に中身をそのまま入れる上限（正規化した UTF-8 のバイト数）。Socket.IO の既定の上限（maxHttpBufferSize 1MB）と同じにし、
+    /// 判定器が中身を読めない事実が、ふつうの使い方では出ないようにする。
+    /// </summary>
+    public const int MaxInlineBytes = 1024 * 1024;
 
     /// <summary>正規化した文字列にする。</summary>
     public static string Canonical(JsonNode? node)

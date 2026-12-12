@@ -7,10 +7,11 @@ using Custos.Core.Judging;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
 using Custos.Web.Lab;
 using Custos.Web.Records;
 using Microsoft.Data.Sqlite;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Conformance;
 
@@ -36,8 +37,8 @@ public sealed class D1JudgesDetect : WebItem
         var missed = new List<string>();
 
         // 例外のログ
-        var baseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false);
-        var judgeContext = new JudgeContext(lab, context.Run, baseline);
+        var baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
+        var judgeContext = new JudgeContext(lab.Platform(), context.Run, baseline);
         await lab.Docker.RunAsync(["exec", Containers.App(lab.Project), "sh", "-c", "echo 'TypeError: Cannot read properties of undefined (reading \"probe\")' > /proc/1/fd/2"], TimeSpan.FromSeconds(20), cancellationToken: cancellationToken).ConfigureAwait(false);
         await Task.Delay(500, cancellationToken).ConfigureAwait(false);
         var logs = await new LogJudge().JudgeAsync(judgeContext, cancellationToken).ConfigureAwait(false);
@@ -88,27 +89,21 @@ public sealed class D1JudgesDetect : WebItem
         // 送信項目の許可一覧：一覧にない項目を含む記録を与える
         if (context.Config.Authority.Sent.Count > 0)
         {
-            var dir = Path.Combine(Path.GetTempPath(), "custos-d1-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(dir);
             var known = context.Config.Authority.Sent.Keys.First();
-            var entry = new RecordEntry { Seq = 1, Ts = DateTimeOffset.UtcNow, Kind = "eio", Dir = "s2c", Sio = "event", EventName = known, Args = new JsonArray(new JsonObject { ["opponentHands"] = new JsonArray(1, 2) }), Sid = "x" };
-            File.WriteAllText(Path.Combine(dir, "events.jsonl"), RecordJson.Serialize(entry) + "\n");
-            var schema = await new SentSchemaJudge(new RecordStore(dir)).JudgeAsync(judgeContext, cancellationToken).ConfigureAwait(false);
+            var schema = await new SentSchemaJudge([new SentMessage(known, new JsonArray(new JsonObject { ["opponentHands"] = new JsonArray(1, 2) }))]).JudgeAsync(judgeContext, cancellationToken).ConfigureAwait(false);
             var detected = schema.Findings.Any(f => f.Rule == "unknown_path");
             results["sent_schema"] = detected;
             if (!detected)
             {
                 missed.Add("送信項目の許可一覧");
             }
-
-            Directory.Delete(dir, recursive: true);
         }
 
         // クラッシュ検知：プロセスを落とす（最後に行い、終わったら元に戻す）
-        var crashBaseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false);
+        var crashBaseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
         await lab.Docker.RunAsync(["kill", "--signal", "KILL", Containers.App(lab.Project)], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
         await Task.Delay(1000, cancellationToken).ConfigureAwait(false);
-        var health = await new AppHealthJudge().JudgeAsync(new JudgeContext(lab, context.Run, crashBaseline), cancellationToken).ConfigureAwait(false);
+        var health = await new AppHealthJudge().JudgeAsync(new JudgeContext(lab.Platform(), context.Run, crashBaseline), cancellationToken).ConfigureAwait(false);
         var crashDetected = health.Findings.Any(f => f.Rule is "crash" or "restart");
         results["crash"] = crashDetected;
         if (!crashDetected)
@@ -180,9 +175,9 @@ public sealed class D2NoFalsePositive : WebItem
         ArgumentNullException.ThrowIfNull(context);
         var lab = LabOf(context);
         await lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var baseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
         await Task.Delay(2000, cancellationToken).ConfigureAwait(false);
-        var reports = await JudgeRunner.RunAsync(new JudgeContext(lab, context.Run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+        var reports = await JudgeRunner.RunAsync(new JudgeContext(lab.Platform(), context.Run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = reports.SelectMany(r => r.Findings).Where(f => f.Stage == 1).ToList();
         var path = context.Run.WriteText("evidence/d2-idle-judges.txt", JudgeRunner.Summarize(reports));
         return findings.Count == 0

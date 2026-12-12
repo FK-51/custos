@@ -6,7 +6,8 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Web.Docker;
-using Custos.Web.SocketIO.State;
+using Custos.Verification.State;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Scenarios;
 
@@ -515,7 +516,7 @@ public sealed class ScenarioRunner
             return (false, $"state.yaml にないキーです：{keyName}", null);
         }
 
-        var reader = new StateReader(_lab);
+        var reader = new StateReader(_lab.Platform());
         AgentSession? browser = key.Source is DomSource ? await _lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false) : null;
         var results = await reader.ReadAsync([key], browser, OptStr(args, "page") ?? "main", cancellationToken).ConfigureAwait(false);
         var result = results[0];

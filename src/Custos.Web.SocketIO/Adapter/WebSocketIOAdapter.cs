@@ -5,6 +5,7 @@ using Custos.Core.Config;
 using Custos.Core.Conformance;
 using Custos.Core.Drivers;
 using Custos.Core.Facts;
+using Custos.Core.Foundations;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
@@ -15,7 +16,7 @@ using Custos.Web.SocketIO.Conformance;
 using Custos.Web.Docker;
 using Custos.Web.Lab;
 using Custos.Web.SocketIO.Scenarios;
-using Custos.Web.SocketIO.State;
+using Custos.Verification.State;
 
 namespace Custos.Web.SocketIO.Adapter;
 
@@ -24,7 +25,7 @@ namespace Custos.Web.SocketIO.Adapter;
 /// 検証環境は Docker のコンテナで組み（<see cref="Lab.Lab"/>）、利用者側の通信は記録用のプロキシを通し、状態は DB・通信・画面から読む。
 /// コマンドの処理（共通コア）は、<see cref="IPlatformAdapter"/> を通してだけ、ここにある部品を使う。
 /// </summary>
-public sealed class WebSocketIOAdapter : IPlatformAdapter
+public sealed class WebSocketIOAdapter : IPlatformAdapter, IPlatform
 {
     /// <summary>app.yaml の adapter に書く名前。</summary>
     public const string AdapterName = "web-socketio";
@@ -33,6 +34,7 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
     private Lab.Lab? _lab;
     private WebSocketIODriver? _driver;
     private string? _driverSession;
+    private WebFoundation? _foundation;
 
     /// <summary>作る。検証環境（Docker への接続）は、初めて使うときに作る。dockerHost を省くと、環境変数 DOCKER_HOST か colima の custos プロファイルのソケット。</summary>
     public WebSocketIOAdapter(Workspace workspace, ConfigSet config, string? dockerHost, Action<string> log)
@@ -105,8 +107,38 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
         }
     }
 
-    /// <summary>検証環境（初めて使うときに作る）。</summary>
-    internal Lab.Lab Lab => _lab ??= new Lab.Lab(Workspace, Config, new DockerCli(Workspace.DockerConfigDir, _dockerHost ?? DefaultDockerHost()), Log);
+    /// <summary>検証環境（初めて使うときに作る）。作り替えの間だけ、Lab から基盤とドライバ（IPlatform）を引けるようにする。</summary>
+    internal Lab.Lab Lab
+    {
+        get
+        {
+            if (_lab == null)
+            {
+                _lab = new Lab.Lab(Workspace, Config, new DockerCli(Workspace.DockerConfigDir, _dockerHost ?? DefaultDockerHost()), Log);
+                LabPlatforms.Register(_lab, this);
+            }
+
+            return _lab;
+        }
+    }
+
+    /// <inheritdoc />
+    IFoundation IPlatform.Foundation => _foundation ??= new WebFoundation(Lab);
+
+    /// <inheritdoc />
+    IDriver IPlatform.Driver => CurrentDriver ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
+
+    /// <inheritdoc />
+    IDriver IPlatform.DriverFor(string session) => new WebSocketIODriver(WebDriverContext.ForSession(Lab, session, Log));
+
+    /// <inheritdoc />
+    ConfigSet IPlatform.Config => Config;
+
+    /// <inheritdoc />
+    Workspace IPlatform.Workspace => Workspace;
+
+    /// <inheritdoc />
+    Action<string> IPlatform.Log => Log;
 
     /// <summary>場所。</summary>
     internal Workspace Workspace { get; }
@@ -215,7 +247,7 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
     {
         ArgumentNullException.ThrowIfNull(keys);
         var lab = _adapter.Lab;
-        var reader = new StateReader(lab);
+        var reader = new StateReader(lab.Platform());
 
         // 画面から読むキーがあるときだけ、ブラウザにつなぐ
         var browser = keys.Any(k => k.Source is DomSource) ? await lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false) : null;

@@ -204,8 +204,8 @@ public enum SendStatus
 /// <summary>送った結果。Reply は返事（Request のとき）。Reason は送れなかった理由。</summary>
 public sealed record SendResult(SendStatus Status, string? Reason, JsonNode? Reply);
 
-/// <summary>健康の確認の結果。</summary>
-public sealed record DriverHealth(bool Healthy, string Detail);
+/// <summary>健康の確認の結果。Responded はアプリが答えたか（答えなければ、止まっているか落ちている）、Healthy はプロトコルの上で正しく答えたか。</summary>
+public sealed record DriverHealth(bool Healthy, bool Responded, string Detail);
 
 /// <summary>リセットのどの段階か。</summary>
 public enum ResetPhase

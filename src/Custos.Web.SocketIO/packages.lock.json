@@ -71,6 +71,15 @@
           "Custos.Core": "[0.1.0, )"
         }
       },
+      "custos.verification": {
+        "type": "Project",
+        "dependencies": {
+          "Custos.Core": "[0.1.0, )",
+          "Custos.Registry": "[0.1.0, )",
+          "Custos.Statistics": "[0.1.0, )",
+          "Microsoft.Data.Sqlite": "[10.0.15, )"
+        }
+      },
       "custos.web": {
         "type": "Project",
         "dependencies": {

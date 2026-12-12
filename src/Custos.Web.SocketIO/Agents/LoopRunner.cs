@@ -8,9 +8,10 @@ using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Probes;
 using Custos.Web.SocketIO.Scenarios;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Agents;
 
@@ -49,7 +50,7 @@ public sealed class ScriptedExplorer : IExplorer
 
         await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var from = _lab.Records.Activity().LastSeq;
-        var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
         var runner = new ScenarioRunner(_lab, _run, _log);
         runner.Variables["target"] = JsonValue.Create(entry?.Target ?? string.Empty);
         runner.Variables["situation"] = JsonValue.Create(entry?.Situation ?? string.Empty);
@@ -106,7 +107,7 @@ public sealed class ScriptedExplorer : IExplorer
         }
 
         // 観測：段階1の機械判定
-        var reports = await JudgeRunner.RunAsync(new JudgeContext(_lab, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+        var reports = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = reports.SelectMany(r => r.Findings).Where(f => f.Stage == 1).ToList();
         var dir = $"trials/{trialId}";
         var evidence = new List<TrialEvidence>();
@@ -475,7 +476,7 @@ public sealed class HiddenRunner
     private async Task<(bool Failed, string Detail, IReadOnlyList<Finding> Findings)> RunOneAsync(string file, Dictionary<string, JsonNode?> variables, CancellationToken cancellationToken)
     {
         await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var baseline = await JudgeContext.CaptureAsync(_lab, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
         var runner = new ScenarioRunner(_lab, null, _log);
         foreach (var pair in variables)
         {
@@ -484,7 +485,7 @@ public sealed class HiddenRunner
 
         var result = await runner.RunAsync(Scenario.Load(file), cancellationToken).ConfigureAwait(false);
         await _lab.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+        var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = judges.SelectMany(r => r.Findings).Where(f => f.Stage == 1 && f.Category != "coverage").ToList();
         var failed = !result.Ok || findings.Count > 0;
         return (failed, result.Ok ? (findings.Count == 0 ? "合格" : findings[0].Summary) : "シナリオの失敗：" + result.Error, findings);

@@ -1,0 +1,109 @@
+using System.Text.Json.Nodes;
+using Custos.Core.Foundations;
+using Custos.Web.Lab;
+using Custos.Web.Wire;
+
+namespace Custos.Web;
+
+/// <summary>
+/// Web 群の基盤（アダプタ適合キットの作業指示書 第4.1節）の、共通コアから見た口（<see cref="IFoundation"/>）。
+/// 中身は Docker Compose による検証環境（<see cref="Lab.Lab"/>）：記録用のプロキシの生の記録、ops のコンテナでの DB の読み取り、
+/// ブラウザのコンテナ、アプリのコンテナの状態とログ。プロトコル（Socket.IO など）は解かない。
+/// </summary>
+public sealed class WebFoundation : IFoundation
+{
+    private readonly Lab.Lab _lab;
+
+    /// <summary>作る。</summary>
+    public WebFoundation(Lab.Lab lab)
+    {
+        ArgumentNullException.ThrowIfNull(lab);
+        _lab = lab;
+    }
+
+    /// <summary>中身の検証環境（基盤の中と、作り替えの間の部品だけが使う）。</summary>
+    public Lab.Lab Lab => _lab;
+
+    /// <inheritdoc />
+    public string SessionId => _lab.State.SessionId;
+
+    /// <inheritdoc />
+    public long TrafficSeq() => RawLogReader.LastSeq(Path.Combine(_lab.State.RecordsDir, "raw.jsonl"));
+
+    /// <inheritdoc />
+    public IReadOnlyList<HttpExchange> HttpExchanges(long since, long? until, string? session = null)
+    {
+        var dir = session == null ? _lab.State.RecordsDir : Path.Combine(_lab.Workspace.RecordsDir, session);
+        return Exchanges(RawLogReader.Read(Path.Combine(dir, "raw.jsonl"), 0), since, until);
+    }
+
+    /// <summary>生の記録から、HTTP の要求と応答の組を作る（応答の通し番号が since より後、until 以下）。</summary>
+    public static IReadOnlyList<HttpExchange> Exchanges(IReadOnlyList<WebRawRecord> records, long since, long? until)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        var requests = records.Where(r => r.Type == RawRecordTypes.HttpRequest).ToDictionary(r => r.Seq);
+        var list = new List<HttpExchange>();
+        foreach (var response in records.Where(r => r.Type == RawRecordTypes.HttpResponse && r.Seq > since && (until == null || r.Seq <= until)))
+        {
+            var request = response.RequestSeq is { } seq && requests.TryGetValue(seq, out var found) ? found : null;
+            list.Add(new HttpExchange(
+                response.Seq,
+                response.Ts,
+                response.Client,
+                request?.Method ?? response.Method ?? string.Empty,
+                request?.Target ?? response.Target ?? string.Empty,
+                response.Status ?? 0,
+                response.Blocked == true,
+                response.Injected,
+                request?.Headers,
+                request?.ForwardedHeaders,
+                response.Headers));
+        }
+
+        return list;
+    }
+
+    /// <inheritdoc />
+    public async Task<AppProcessState> AppStateAsync(CancellationToken cancellationToken)
+    {
+        var state = await _lab.ContainerStateAsync(Containers.App(_lab.Project), cancellationToken).ConfigureAwait(false);
+        return new AppProcessState(
+            state["running"]?.GetValue<bool>() == true,
+            state["started_at"]?.GetValue<string>(),
+            state["restart_count"]?.GetValue<int>() ?? 0,
+            state["exit_code"]?.GetValue<int>(),
+            state["oom_killed"]?.GetValue<bool>() == true,
+            state["status"]?.GetValue<string>());
+    }
+
+    /// <inheritdoc />
+    public Task<string> AppLogsAsync(DateTimeOffset? since, CancellationToken cancellationToken) => _lab.AppLogsAsync(since, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<string> DbCopyAsync(CancellationToken cancellationToken)
+    {
+        var name = "judge-" + Guid.NewGuid().ToString("N")[..12];
+        var ops = await _lab.OpsAsync(cancellationToken).ConfigureAwait(false);
+        await ops.CallAsync("db.backup", new JsonObject { ["db"] = _lab.DbPathInOps, ["out"] = $"/snapshots/tmp/{name}.db" }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+        return Path.Combine(_lab.Workspace.SnapshotsDir, "tmp", name + ".db");
+    }
+
+    /// <inheritdoc />
+    public Task<JsonObject> QueryAsync(string sql, CancellationToken cancellationToken) => _lab.QueryAsync(sql, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<JsonObject> QueryManyAsync(IReadOnlyList<string> sqls, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sqls);
+        var ops = await _lab.OpsAsync(cancellationToken).ConfigureAwait(false);
+        var queries = new JsonArray(sqls.Select(sql => (JsonNode?)new JsonObject { ["sql"] = sql }).ToArray());
+        return await ops.CallObjectAsync("db.query_many", new JsonObject { ["db"] = _lab.DbPathInOps, ["queries"] = queries }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<IAgentSession> BrowserAsync(int index, bool automationUserAgent, CancellationToken cancellationToken) =>
+        await _lab.BrowserAsync(index, automationUserAgent, cancellationToken).ConfigureAwait(false);
+
+    /// <inheritdoc />
+    public string? SecretFlag() => _lab.SecretFlag();
+}

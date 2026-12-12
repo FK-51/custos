@@ -3,7 +3,8 @@ using System.Text.Json.Nodes;
 using Custos.Core.Agents;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Agents;
 
@@ -151,7 +152,7 @@ public sealed class ReportChecker : IReportChecker
         if (entry != null && _definition.Situations.TryGetValue(entry.Situation, out var situation) && situation.ConditionSql != null)
         {
             // レポートのセッションと範囲の記録で確かめる（いまの検証環境の記録ではなく）
-            using var db = await RecordsDatabase.BuildAsync(_lab, new Records.RecordStore(sessionDir), report.RecordsFrom, report.RecordsTo, withApp: false, cancellationToken).ConfigureAwait(false);
+            using var db = await LegacyRecordsDatabase.BuildAsync(_lab, new Records.RecordStore(sessionDir), report.RecordsFrom, report.RecordsTo, withApp: false, cancellationToken).ConfigureAwait(false);
             var condition = situation.ConditionSql
                 .Replace("{from}", report.RecordsFrom.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
                 .Replace("{to}", report.RecordsTo.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)

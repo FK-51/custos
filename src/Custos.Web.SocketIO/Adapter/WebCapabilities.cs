@@ -13,7 +13,7 @@ using Custos.Statistics.Performance;
 using Custos.Web.SocketIO.Agents;
 using Custos.Web.SocketIO.Calibration;
 using Custos.Web.SocketIO.Determinism;
-using Custos.Web.SocketIO.Judges;
+using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Performance;
 using Custos.Web.SocketIO.Probes;
 using Custos.Web.SocketIO.Repro;
@@ -34,16 +34,16 @@ internal sealed class WebJudging : IMachineJudging
     public async Task<JudgingResult> JudgeAsync(Run run, long since, Scenario? scenario, CancellationToken cancellationToken)
     {
         var lab = _adapter.Lab;
-        var baseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false) with { RecordsSeq = since };
+        var baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false) with { RecordsSeq = since };
         if (scenario != null)
         {
-            baseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false);
+            baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
             var result = await new ScenarioRunner(lab, run, _adapter.Log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
             run.WriteJson("scenario.json", JsonNode.Parse(Json.SerializeCompact(result)));
             await lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         }
 
-        var reports = await JudgeRunner.RunAsync(new JudgeContext(lab, run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+        var reports = await JudgeRunner.RunAsync(new JudgeContext(lab.Platform(), run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         return new JudgingResult(reports.SelectMany(r => r.Findings).ToList(), JudgeRunner.Summarize(reports));
     }
 

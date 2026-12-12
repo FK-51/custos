@@ -13,7 +13,7 @@ namespace Custos.Web.Docker;
 /// docker exec -i で部品を起動し、標準入出力の JSON Lines でやり取りする（docs/architecture.md 5.2）。
 /// ネットワーク上の管理用の待ち受けは使わないので、利用者側のコンテナからこの経路には届かない。
 /// </summary>
-public sealed class AgentSession : IAsyncDisposable
+public sealed class AgentSession : IAsyncDisposable, Custos.Core.Foundations.IAgentSession
 {
     private static readonly JsonSerializerOptions WriteOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Process _process;
