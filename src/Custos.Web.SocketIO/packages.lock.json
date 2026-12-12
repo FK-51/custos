@@ -44,6 +44,14 @@
           "YamlDotNet": "[18.1.0, )"
         }
       },
+      "custos.drivers.websocketio": {
+        "type": "Project",
+        "dependencies": {
+          "Custos.Core": "[0.1.0, )",
+          "Custos.Drivers.WebSocketIO.Wire": "[0.1.0, )",
+          "Custos.Web.Wire": "[0.1.0, )"
+        }
+      },
       "custos.drivers.websocketio.wire": {
         "type": "Project",
         "dependencies": {

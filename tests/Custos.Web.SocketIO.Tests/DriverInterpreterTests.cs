@@ -6,6 +6,7 @@ using Custos.Core.Facts;
 using Custos.Drivers.WebSocketIO;
 using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.Records;
+using Custos.Web.SocketIO.Adapter;
 using Custos.Web.Wire;
 
 namespace Custos.Web.SocketIO.Tests;
@@ -24,9 +25,9 @@ public sealed class DriverInterpreterTests
         var interpreter = new SocketIOInterpreter(["/socket.io/"], appId => appId == "sock-a" ? "alice" : null);
         var facts = traffic.Raw.SelectMany(interpreter.Feed).ToList();
 
-        var legacy = traffic.Legacy.Where(e => !(e.Kind == "eio" && e.Sio == "pending") && e.Kind is "eio" or "ws").Select(LegacyKey).Order(StringComparer.Ordinal).ToList();
-        var mine = facts.Select(FactKey).OfType<string>().Order(StringComparer.Ordinal).ToList();
-        Assert.Equal(legacy, mine);
+        var result = FactsComparison.Compare(traffic.Legacy, facts);
+        Assert.True(result.Same, "事実にない行：" + string.Join(" / ", result.Missing) + "　記録にない事実：" + string.Join(" / ", result.Extra));
+        Assert.True(result.Legacy >= 25, $"比べた行が少なすぎる：{result.Legacy}");
 
         // 通し番号は1から欠けなく続く
         Assert.Equal(Enumerable.Range(1, facts.Count).Select(i => (long)i), facts.Select(f => f.Seq));
@@ -157,58 +158,6 @@ public sealed class DriverInterpreterTests
         Path.Combine(dir, "driver"),
         new DriverSettings(new Uri("http://play.example.com:8080/"), "/socket.io/", 3000, TestApi: false, new Dictionary<string, string>()),
         _ => { });
-
-    /// <summary>いままでの記録の行の、比べる鍵。</summary>
-    private static string LegacyKey(RecordEntry e)
-    {
-        var dir = e.Dir ?? "-";
-        var sid = e.Sid ?? "conn-" + e.Conn.ToString(CultureInfo.InvariantCulture);
-        if (e.Kind == "ws")
-        {
-            return e.Valid == false ? $"unreadable|{dir}|{sid}" : $"ws_{e.Opcode}|{dir}|{sid}";
-        }
-
-        if (e.Eio == "error")
-        {
-            return $"unreadable|{dir}|{sid}";
-        }
-
-        if (e.Eio != "message")
-        {
-            var data = e.EioData == null ? "null" : e.Eio == "open" ? FactJson.Canonical(JsonNode.Parse(e.EioData)) : FactJson.Quote(e.EioData);
-            return $"{e.Eio}|{dir}|{sid}|{data}";
-        }
-
-        var valid = e.Valid != false;
-        return e.Sio switch
-        {
-            "connect" when dir == "s2c" && valid => $"opened|{sid}|{(e.Args as JsonObject)?["sid"]?.GetValue<string>()}",
-            "disconnect" when valid => $"closed|{dir}|{sid}",
-            "event" => $"event|{dir}|{sid}|{e.EventName}|{FactJson.Canonical(e.Args)}|{e.Ack}|{valid}",
-            "ack" => $"ack|{dir}|{sid}|{FactJson.Canonical(e.Args)}|{e.Ack}|{valid}",
-            "binary_event" when !valid => $"unreadable|{dir}|{sid}",
-            _ => $"{e.Sio}|{dir}|{sid}|{FactJson.Canonical(e.Args)}|{valid}",
-        };
-    }
-
-    /// <summary>事実の、比べる鍵（いままでの行にあたらない事実は null）。</summary>
-    private static string? FactKey(Fact fact)
-    {
-        string Dir(MessageDirection d) => d == MessageDirection.ToApp ? "c2s" : "s2c";
-        return fact switch
-        {
-            UnreadableFact u => $"unreadable|{(u.Direction is { } d ? Dir(d) : "-")}|{u.Connection}",
-            ConnectionFact { Event: ConnectionEvent.Opened } c => $"opened|{c.Connection}|{c.AppId}",
-            ConnectionFact { Event: ConnectionEvent.Closed } c when c.Reason?.Contains("DISCONNECT", StringComparison.Ordinal) == true => $"closed|{(c.Reason.Contains("利用者", StringComparison.Ordinal) ? "c2s" : "s2c")}|{c.Connection}",
-            ConnectionFact => null,
-            MessageFact { Channel: MessageChannel.Frame } m when m.Name?.StartsWith("ws_", StringComparison.Ordinal) == true => $"{m.Name}|{Dir(m.Direction)}|{m.Connection}",
-            MessageFact { Channel: MessageChannel.Frame } m when m.Name is "open" or "close" or "ping" or "pong" or "upgrade" or "noop" => $"{m.Name}|{Dir(m.Direction)}|{m.Connection}|{FactJson.Canonical(m.Payload)}",
-            MessageFact { Channel: MessageChannel.Event or MessageChannel.Request } m => $"event|{Dir(m.Direction)}|{m.Connection}|{m.Name}|{FactJson.Canonical(m.Payload)}|{m.Correlation}|{m.Valid}",
-            MessageFact { Channel: MessageChannel.Response } m => $"ack|{Dir(m.Direction)}|{m.Connection}|{FactJson.Canonical(m.Payload)}|{m.Correlation}|{m.Valid}",
-            MessageFact m => $"{m.Name}|{Dir(m.Direction)}|{m.Connection}|{FactJson.Canonical(m.Payload)}|{m.Valid}",
-            _ => null,
-        };
-    }
 
     /// <summary>
     /// 記録用のプロキシと同じ順に、生の記録（新しい形）と、いままでの読み解きの行（RecordDecoder）を作る。

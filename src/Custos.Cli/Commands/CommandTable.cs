@@ -25,6 +25,7 @@ public static class CommandTable
         new("state get", "state get <キー>", "状態を読む", LabCommands.StateGetAsync),
         new("state dump", "state dump", "すべての状態を読む", LabCommands.StateDumpAsync),
         new("record show", "record show [--since <seq>] [--event <名前>] [--all] [--raw]", "通信の記録をイベント単位で表示する", LabCommands.RecordShowAsync),
+        new("record facts", "record facts [--since <seq>] [--check]", "ドライバが生の記録から作った事実を表示する（--check：いままでの記録と1対1に対応するかを比べる。作り替えの間だけ）", LabCommands.RecordFactsAsync),
         new("logs", "logs", "アプリのコンテナの標準出力と標準エラー出力", LabCommands.LogsAsync),
         new("call", "call <client|attacker|browser|ops> <method> [<JSON>]", "コンテナ内の部品を直接呼ぶ（調べもの用）", LabCommands.CallAsync),
         new("scenario run", "scenario run <ファイル>", "シナリオを実行する", ScenarioCommands.RunAsync),

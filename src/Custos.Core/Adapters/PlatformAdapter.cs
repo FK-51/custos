@@ -3,6 +3,7 @@ using Custos.Core.Agents;
 using Custos.Core.Calibration;
 using Custos.Core.Config;
 using Custos.Core.Conformance;
+using Custos.Core.Drivers;
 using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
@@ -43,6 +44,22 @@ public interface IPlatformAdapter : IAsyncDisposable
 
     /// <summary>最初の繋ぎ込みを軽くする部品（観測、DB のスキーマ、観測の記録。設計書 第24.9〜24.11節）。対応しなければ null。</summary>
     IOnboarding? Onboarding => null;
+
+    /// <summary>
+    /// いまのセッションのドライバ（アダプタ適合キットの作業指示書 第4.1節）。基盤とドライバに分けたアダプタだけが返す。
+    /// 起動していなければ null。作り替えの間は、この窓口（IPlatformAdapter）の中で基盤とドライバを呼ぶ（タスク3の4）。
+    /// </summary>
+    IDriver? Driver => null;
+}
+
+/// <summary>
+/// 作り替えの間だけの確かめ（アダプタ適合キットの作業指示書 タスク3）：ドライバが生の記録から作った事実と、
+/// いままでの記録（events.jsonl。記録用のプロキシの中で解いたもの）を比べる。読み手が事実に移り終えたら外す。
+/// </summary>
+public interface IFactsDiagnostics
+{
+    /// <summary>いまのセッションの、通し番号が since より後の事実（1件1行）。check なら、いままでの記録と比べた結果を最後に足す。</summary>
+    IReadOnlyList<string> Facts(long since, bool check);
 }
 
 /// <summary>

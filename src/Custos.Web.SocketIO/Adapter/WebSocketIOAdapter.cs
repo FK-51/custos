@@ -3,10 +3,14 @@ using System.Text.Json.Nodes;
 using Custos.Core.Adapters;
 using Custos.Core.Config;
 using Custos.Core.Conformance;
+using Custos.Core.Drivers;
+using Custos.Core.Facts;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
+using Custos.Drivers.WebSocketIO;
 using Custos.Drivers.WebSocketIO.Wire;
+using Custos.Web.Drivers;
 using Custos.Web.SocketIO.Conformance;
 using Custos.Web.Docker;
 using Custos.Web.Lab;
@@ -27,6 +31,8 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
 
     private readonly string? _dockerHost;
     private Lab.Lab? _lab;
+    private WebSocketIODriver? _driver;
+    private string? _driverSession;
 
     /// <summary>作る。検証環境（Docker への接続）は、初めて使うときに作る。dockerHost を省くと、環境変数 DOCKER_HOST か colima の custos プロファイルのソケット。</summary>
     public WebSocketIOAdapter(Workspace workspace, ConfigSet config, string? dockerHost, Action<string> log)
@@ -75,6 +81,30 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
     /// <inheritdoc />
     public IPerformance? Performance { get; }
 
+    /// <inheritdoc />
+    public IDriver? Driver => CurrentDriver;
+
+    /// <summary>いまのセッションのドライバ（Web 群の基盤が渡すものだけを使う。起動していなければ null）。セッションが変われば作り直す。</summary>
+    internal WebSocketIODriver? CurrentDriver
+    {
+        get
+        {
+            if (!Lab.HasState)
+            {
+                return null;
+            }
+
+            var session = Lab.State.SessionId;
+            if (_driver == null || _driverSession != session)
+            {
+                _driver = new WebSocketIODriver(WebDriverContext.Create(Lab, Log));
+                _driverSession = session;
+            }
+
+            return _driver;
+        }
+    }
+
     /// <summary>検証環境（初めて使うときに作る）。</summary>
     internal Lab.Lab Lab => _lab ??= new Lab.Lab(Workspace, Config, new DockerCli(Workspace.DockerConfigDir, _dockerHost ?? DefaultDockerHost()), Log);
 
@@ -111,7 +141,7 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
 }
 
 /// <summary>検証環境（Docker のコンテナ、記録用のプロキシ、コンテナの中の部品）。</summary>
-internal sealed class WebEnvironment : IVerificationEnvironment
+internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnostics
 {
     private readonly WebSocketIOAdapter _adapter;
 
@@ -200,6 +230,22 @@ internal sealed class WebEnvironment : IVerificationEnvironment
     }
 
     public Task<string> AppLogsAsync(CancellationToken cancellationToken) => _adapter.Lab.AppLogsAsync(null, cancellationToken);
+
+    public IReadOnlyList<string> Facts(long since, bool check)
+    {
+        var driver = _adapter.CurrentDriver ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
+        var facts = driver.Facts(since);
+        var lines = facts.Select(FactLog.Serialize).ToList();
+        if (check)
+        {
+            var result = FactsComparison.Compare(_adapter.Lab.Records.Read(), driver.Facts(0));
+            lines.Add($"# いままでの記録 {result.Legacy} 行、事実 {result.Facts} 件：{(result.Same ? "1対1で一致" : $"不一致（事実にない行 {result.Missing.Count}、記録にない事実 {result.Extra.Count}）")}");
+            lines.AddRange(result.Missing.Take(20).Select(k => "# 事実にない行：" + k));
+            lines.AddRange(result.Extra.Take(20).Select(k => "# 記録にない事実：" + k));
+        }
+
+        return lines;
+    }
 
     public async Task<JsonNode?> CallAsync(string component, string method, JsonObject parameters, CancellationToken cancellationToken)
     {
