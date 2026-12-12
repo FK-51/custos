@@ -1,9 +1,14 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
 using Custos.Core.Config;
+using Custos.Core.Drivers;
+using Custos.Core.Facts;
+using Custos.Core.Foundations;
 using Custos.Core.Judging;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Agents;
+using Custos.Verification.Agents;
+using Custos.Web.Agents;
+using Custos.Verification.Calibration;
 using Custos.Web.SocketIO.Calibration;
 
 namespace Custos.Web.SocketIO.Tests;
@@ -23,12 +28,12 @@ public sealed class ClaudeLauncherTests : IDisposable
     [Fact]
     public void ApiKeyRunsBareAndOAuthReadsOnlyUserSettings()
     {
-        var bare = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.ApiKey, "claude-haiku-5-5", "指示", ["Read"], 2, null);
+        var bare = Line(ClaudeCodeLauncher.Command(ClaudeAuth.ApiKey, "claude-haiku-5-5", "指示", ["Read"], 2, null));
         Assert.Contains("--bare", bare);
         Assert.Contains("ANTHROPIC_API_KEY", bare);
         Assert.DoesNotContain("CLAUDE_CODE_OAUTH_TOKEN", bare);
 
-        var oauth = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.OAuth, "claude-fable-5-2", "指示", ["Bash", "Read"], null, "{}");
+        var oauth = Line(ClaudeCodeLauncher.Command(ClaudeAuth.OAuth, "claude-fable-5-2", "指示", ["Bash", "Read"], null, "{}"));
         Assert.DoesNotContain("--bare", oauth);
         Assert.Contains("CLAUDE_CODE_OAUTH_TOKEN", oauth);
         Assert.DoesNotContain("ANTHROPIC_API_KEY", oauth);
@@ -41,7 +46,7 @@ public sealed class ClaudeLauncherTests : IDisposable
     [Fact]
     public void NoToolsMeansAnEmptyToolsListAndThePromptIsNotAnArgument()
     {
-        var args = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.OAuth, null, "指示", [], null, null);
+        var args = Line(ClaudeCodeLauncher.Command(ClaudeAuth.OAuth, null, "指示", [], null, null));
         Assert.Equal(string.Empty, args[args.ToList().IndexOf("--tools") + 1]);
         Assert.DoesNotContain("--allowedTools", args);
 
@@ -53,14 +58,14 @@ public sealed class ClaudeLauncherTests : IDisposable
     public void RootInTheSandboxDeclaresItselfAsASandbox()
     {
         // rootless の Docker：/workspace がコンテナの中で root の持ち物に見えるので、root で動かす。Claude Code は IS_SANDBOX=1 がないと root での起動を断る
-        var root = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.OAuth, null, "指示", ["Edit"], null, null, "0").ToList();
+        var root = Line(ClaudeCodeLauncher.Command(ClaudeAuth.OAuth, null, "指示", ["Edit"], null, null, "0")).ToList();
         Assert.Equal(["exec", "-i", "-u", "0", "-e", "IS_SANDBOX=1"], root.Take(6));
         Assert.True(root.IndexOf("p-sandbox") > root.IndexOf("IS_SANDBOX=1"));
 
-        var image = ClaudeCodeLauncher.Arguments("p-sandbox", ClaudeAuth.OAuth, null, "指示", ["Edit"], null, null);
+        var image = Line(ClaudeCodeLauncher.Command(ClaudeAuth.OAuth, null, "指示", ["Edit"], null, null));
         Assert.DoesNotContain("-u", image);
         Assert.DoesNotContain("IS_SANDBOX=1", image);
-        Assert.Equal(["-u", "1000"], ClaudeCodeLauncher.ExecUserArguments("1000"));
+        Assert.Equal(["-u", "1000"], WebAgentSandbox.UserArguments("1000"));
     }
 
     [Fact]
@@ -102,15 +107,15 @@ public sealed class ClaudeLauncherTests : IDisposable
     [Fact]
     public void EvidenceKeepsSocketEventsNamesConnectionsAndRespectsTheRange()
     {
-        var lines = new[]
-        {
-            """{"seq":1,"ts":"2026-11-28T17:24:24.40+00:00","kind":"conn","event":"open"}""",
-            """{"seq":2,"ts":"2026-11-28T17:24:24.41+00:00","kind":"eio","sid":"A","dir":"c2s","sio":"connect"}""",
-            """{"seq":3,"ts":"2026-11-28T17:24:24.50+00:00","kind":"eio","sid":"A","dir":"s2c","sio":"event","event_name":"yourTurn","args":[{"choices":[2],"kind":"draw"}]}""",
-            """{"seq":4,"ts":"2026-11-28T17:24:24.60+00:00","kind":"eio","sid":"B","dir":"c2s","sio":"event","event_name":"playerChoice","args":[{"choice":2}]}""",
-            """{"seq":5,"ts":"2026-11-28T17:24:24.70+00:00","kind":"eio","sid":"A","dir":"s2c","sio":"ack","args":[true]}""",
-            """{"seq":6,"ts":"2026-11-28T17:24:24.80+00:00","kind":"eio","sid":"A","dir":"s2c","sio":"event","event_name":"late","args":[]}""",
-        };
+        Fact[] lines =
+        [
+            TestFacts.Opened(1, "A"),
+            TestFacts.Message(2, "2026-11-28T17:24:24.41+00:00", "A", MessageDirection.ToApp, MessageChannel.Frame, "connect", "null"),
+            TestFacts.Message(3, "2026-11-28T17:24:24.50+00:00", "A", MessageDirection.FromApp, MessageChannel.Event, "yourTurn", """[{"choices":[2],"kind":"draw"}]"""),
+            TestFacts.Message(4, "2026-11-28T17:24:24.60+00:00", "B", MessageDirection.ToApp, MessageChannel.Event, "playerChoice", """[{"choice":2}]"""),
+            TestFacts.Message(5, "2026-11-28T17:24:24.70+00:00", "A", MessageDirection.FromApp, MessageChannel.Response, null, "[true]"),
+            TestFacts.Message(6, "2026-11-28T17:24:24.80+00:00", "A", MessageDirection.FromApp, MessageChannel.Event, "late", "[]"),
+        ];
         var text = EvidenceText.Build(lines, 2, 5, 10_000);
         Assert.Contains("3 17:24:24.500 接続1 ←サーバー yourTurn [{\"choices\":[2],\"kind\":\"draw\"}]", text, StringComparison.Ordinal);
         Assert.Contains("4 17:24:24.600 接続2 →サーバー playerChoice", text, StringComparison.Ordinal);
@@ -123,7 +128,7 @@ public sealed class ClaudeLauncherTests : IDisposable
     public void EvidenceTruncatesLongArgumentsAndStopsAtTheLimit()
     {
         var big = new string('x', 2000);
-        var lines = Enumerable.Range(1, 50).Select(i => $$"""{"seq":{{i}},"ts":"2026-11-28T17:24:24+00:00","kind":"eio","sid":"A","dir":"s2c","sio":"event","event_name":"gameStateUpdate","args":["{{big}}"]}""");
+        var lines = Enumerable.Range(1, 50).Select(i => (Fact)TestFacts.Message(i, "2026-11-28T17:24:24+00:00", "A", MessageDirection.FromApp, MessageChannel.Event, "gameStateUpdate", $$"""["{{big}}"]""")).ToList();
         var text = EvidenceText.Build(lines, 0, null, 3_000);
         Assert.Contains("…（切り詰め）", text, StringComparison.Ordinal);
         Assert.True(text.Length < 3_200, $"長さ {text.Length}");
@@ -147,7 +152,7 @@ public sealed class ClaudeLauncherTests : IDisposable
     [Fact]
     public void StepsMatchThroughEverySocketIdOfAUser()
     {
-        // 探索役が対局ごとに接続を作り直した：A は s1 と s3、B は s2
+        // 探索役が対局ごとに接続を作り直した：A は s1 と s3、B は s2（接続 e1〜e3 にアプリが付けた識別子）
         var eio = new Dictionary<string, string>(StringComparer.Ordinal) { ["e1"] = "s1", ["e2"] = "s2", ["e3"] = "s3" };
         var records = new[]
         {
@@ -182,10 +187,16 @@ public sealed class ClaudeLauncherTests : IDisposable
     [Fact]
     public void ExplorerAndAttackerAreToldToWriteSocketIds()
     {
-        Assert.Contains(RolePrompts.UsersRule, RolePrompts.Explorer("http://edge"), StringComparison.Ordinal);
-        Assert.Contains(RolePrompts.UsersRule, RolePrompts.Attacker("http://edge"), StringComparison.Ordinal);
-        var required = JsonNode.Parse(RolePrompts.ReportSchema)?["required"] as JsonArray ?? [];
+        // ドライバが渡す断片（Socket.IO なら socket.id）で書く。断片がなければ、プロトコルによらない書き方
+        var hints = new DriverAgentHints("Socket.IO のクライアントは require('socket.io-client') で使えます（{ path: '/socket.io', addTrailingSlash: false }）。", "socket.id");
+        Assert.Contains(RolePrompts.UsersRule(hints), RolePrompts.Explorer("http://edge", hints), StringComparison.Ordinal);
+        Assert.Contains(RolePrompts.UsersRule(hints), RolePrompts.Attacker("http://edge", hints), StringComparison.Ordinal);
+        Assert.Contains("その利用者の接続の socket.id（接続した後の socket.id の値そのもの）", RolePrompts.UsersRule(hints), StringComparison.Ordinal);
+        Assert.Contains("- アプリは http://edge で動いています。Socket.IO のクライアントは require('socket.io-client') で使えます（{ path: '/socket.io', addTrailingSlash: false }）。\n", RolePrompts.Explorer("http://edge", hints), StringComparison.Ordinal);
+        Assert.DoesNotContain("socket", RolePrompts.Explorer("http://edge"), StringComparison.OrdinalIgnoreCase);
+        var required = JsonNode.Parse(RolePrompts.ReportSchema(hints))?["required"] as JsonArray ?? [];
         Assert.Contains("users", required.Select(n => n?.GetValue<string>()));
+        Assert.Contains("その接続の socket.id。", RolePrompts.ReportSchema(hints), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -241,16 +252,19 @@ public sealed class ClaudeLauncherTests : IDisposable
         Assert.EndsWith("…（BUG-0100、修正役 claude-code）", FixHandoff.FixSubject("BUG-0100", new string('あ', 200), "claude-code"), StringComparison.Ordinal);
     }
 
-    private static Custos.Drivers.WebSocketIO.Wire.RecordEntry Sent(long seq, string sid, string name, string args) => new()
+    /// <summary>docker exec の引数（Web 群の基盤のサンドボックスでの形）。</summary>
+    private static IReadOnlyList<string> Line(SandboxCommand command) => WebAgentSandbox.CommandLine("p-sandbox", command);
+
+    /// <summary>利用者が送ったイベントの事実。</summary>
+    private static MessageFact Sent(long seq, string connection, string name, string args)
     {
-        Seq = seq,
-        Kind = "eio",
-        Dir = "c2s",
-        Sio = "event",
-        Sid = sid,
-        EventName = name,
-        Args = JsonNode.Parse(args),
-    };
+        var (inline, size, sha) = FactJson.Payload(JsonNode.Parse(args));
+        return new MessageFact
+        {
+            Seq = seq, At = DateTimeOffset.UnixEpoch, Origin = new FactOrigin(RawStreams.Traffic, seq, seq), Direction = MessageDirection.ToApp, Connection = connection,
+            Channel = MessageChannel.Event, Name = name, Payload = inline, PayloadSize = size, PayloadSha256 = sha,
+        };
+    }
 
     private static async Task Git(string repo, params string[] args)
     {

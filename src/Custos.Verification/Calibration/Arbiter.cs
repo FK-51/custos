@@ -2,9 +2,10 @@ using System.Globalization;
 using Custos.Core.Agents;
 using Custos.Core.Calibration;
 using Custos.Core.Results;
-using Custos.Web.SocketIO.Agents;
+using Custos.Verification.Agents;
+using Custos.Core.Foundations;
 
-namespace Custos.Web.SocketIO.Calibration;
+namespace Custos.Verification.Calibration;
 
 /// <summary>
 /// 仲裁役（agents.yaml の arbiter。設計書 第18.9節「食い違いの判断」）。検証役（AI）が「誤り」と言ったものを、通信の記録とルールに照らして確かめる。
@@ -64,7 +65,7 @@ public static class Arbiter
         """;
 
     /// <summary>感度の測定：検証役の「誤り」の指摘が、校正用バグの誤りを指しているか。</summary>
-    public static Task<ArbiterRuling> MatchSeedAsync(Lab.Lab lab, Run run, SeedDefinition seed, BlindVerdict claim, string recordsSession, long from, long? to, CancellationToken cancellationToken)
+    public static Task<ArbiterRuling> MatchSeedAsync(IPlatform platform, Run run, SeedDefinition seed, BlindVerdict claim, string recordsSession, long from, long? to, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(seed);
         var patch = File.Exists(seed.PatchPath) ? File.ReadAllText(seed.PatchPath) : string.Empty;
@@ -74,42 +75,41 @@ public static class Arbiter
         }
 
         var subject = $"# 仕込んだ校正用バグ\n\n- ID：{seed.Id}\n- 種類：{seed.Kind}\n- 説明：{seed.Description}\n\nパッチ（参考）：\n```diff\n{patch}\n```";
-        return RunAsync(lab, run, "match-" + seed.Id, MatchPrompt, MatchSchema, ["match", "no_match", "unclear"], subject, claim, recordsSession, from, to, cancellationToken);
+        return RunAsync(platform, run, "match-" + seed.Id, MatchPrompt, MatchSchema, ["match", "no_match", "unclear"], subject, claim, recordsSession, from, to, cancellationToken);
     }
 
     /// <summary>抜き取りの食い違い：検証役の「誤り」の指摘が、記録で裏付けられ、ルールに反するか。</summary>
-    public static Task<ArbiterRuling> ResolveAsync(Lab.Lab lab, Run run, string target, BlindVerdict claim, string recordsSession, long from, long? to, CancellationToken cancellationToken)
+    public static Task<ArbiterRuling> ResolveAsync(IPlatform platform, Run run, string target, BlindVerdict claim, string recordsSession, long from, long? to, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(target);
-        return RunAsync(lab, run, "resolve-" + target.Replace('/', '_').Replace(':', '_'), ResolvePrompt, ResolveSchema, ["confirmed", "refuted", "undecided"], $"# 確認対象\n\n{target}", claim, recordsSession, from, to, cancellationToken);
+        return RunAsync(platform, run, "resolve-" + target.Replace('/', '_').Replace(':', '_'), ResolvePrompt, ResolveSchema, ["confirmed", "refuted", "undecided"], $"# 確認対象\n\n{target}", claim, recordsSession, from, to, cancellationToken);
     }
 
-    private static async Task<ArbiterRuling> RunAsync(Lab.Lab lab, Run run, string name, string systemPrompt, string schema, IReadOnlyList<string> decisions, string subject, BlindVerdict claim, string recordsSession, long from, long? to, CancellationToken cancellationToken)
+    private static async Task<ArbiterRuling> RunAsync(IPlatform platform, Run run, string name, string systemPrompt, string schema, IReadOnlyList<string> decisions, string subject, BlindVerdict claim, string recordsSession, long from, long? to, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(claim);
         // 仲裁役のエージェントとモデルは agents.yaml の arbiter（書いてなければ defaults、agents.yaml がなければ claude-code）
-        var arbiter = AgentSelection.Configured(lab.Config.Agents, "arbiter");
+        var arbiter = AgentSelection.Configured(platform.Config.Agents, "arbiter");
         var by = arbiter.Agent == AgentNames.ClaudeCode ? "arbiter:" + (arbiter.Model ?? "default") : "arbiter:" + arbiter.Label;
-        var launcher = AgentLaunchers.Create(lab, arbiter.Agent);
+        var launcher = AgentLaunchers.Create(platform, arbiter.Agent);
         if (launcher.Unavailable() is { } reason)
         {
             return new ArbiterRuling("error", $"仲裁役（{arbiter.Agent}）を起動できない：" + reason, by);
         }
 
-        var events = Path.Combine(lab.Workspace.RecordsDir, recordsSession, "events.jsonl");
-        if (!File.Exists(events))
+        if (BlindVerifier.SessionFacts(platform, recordsSession) is not { } facts)
         {
             return new ArbiterRuling("error", "証拠の記録が見つからない：" + recordsSession, by);
         }
 
-        if (BlindVerifier.RulesText(lab) is not { } spec)
+        if (BlindVerifier.RulesText(platform) is not { } spec)
         {
             return new ArbiterRuling("error", "検証用リポジトリに rules/*.md（ゲームのルール）がない", by);
         }
 
-        var prompt = Prompt(spec, subject, claim, EvidenceText.Cited(File.ReadLines(events), from, to, claim.Seqs ?? [], CitedContext, CitedArgsChars), EvidenceText.Build(File.ReadLines(events), from, to, EvidenceText.DefaultMaxChars));
+        var prompt = Prompt(spec, subject, claim, EvidenceText.Cited(facts, from, to, claim.Seqs ?? [], CitedContext, CitedArgsChars), EvidenceText.Build(facts, from, to, EvidenceText.DefaultMaxChars));
         var transcript = Path.Combine(run.Dir, "arbiter", string.Create(CultureInfo.InvariantCulture, $"{name}-{recordsSession}-{from}-{to}.txt"));
         var result = await launcher.RunAsync(new AgentRunRequest("arbiter", arbiter.Model, systemPrompt, AgentTools.None, schema, prompt, transcript), cancellationToken).ConfigureAwait(false);
         if (!result.Ok)

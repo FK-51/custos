@@ -5,7 +5,8 @@ using Custos.Core.Agents;
 using Custos.Core.Onboarding;
 using Custos.Core.Results;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Agents;
+using Custos.Verification.Agents;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Onboarding;
 
@@ -47,7 +48,7 @@ public static class ConfigAuthor
             return (null, null);
         }
 
-        var launcher = AgentLaunchers.Create(lab, agent.Agent);
+        var launcher = AgentLaunchers.Create(lab.Platform(), agent.Agent);
         if (launcher.Unavailable() is { } reason)
         {
             return (null, reason);

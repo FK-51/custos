@@ -58,8 +58,10 @@ public interface IPlatformAdapter : IAsyncDisposable
 /// </summary>
 public interface IFactsDiagnostics
 {
-    /// <summary>いまのセッションの、通し番号が since より後の事実（1件1行）。check なら、いままでの記録と比べた結果を最後に足す。</summary>
-    IReadOnlyList<string> Facts(long since, bool check);
+    /// <summary>
+    /// セッション（null ならいまのセッション）の、通し番号が since より後の事実（1件1行）。check なら、いままでの記録と比べた結果を最後に足す。
+    /// </summary>
+    IReadOnlyList<string> Facts(long since, bool check, string? session = null);
 }
 
 /// <summary>

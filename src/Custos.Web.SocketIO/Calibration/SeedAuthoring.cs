@@ -5,7 +5,8 @@ using System.Text.RegularExpressions;
 using Custos.Core.Agents;
 using Custos.Core.Results;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Agents;
+using Custos.Verification.Agents;
+using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Calibration;
 
@@ -350,7 +351,7 @@ public sealed class AgentSeedAuthor
     /// <summary>実行して、下書きを回収する。</summary>
     public async Task<IReadOnlyList<SeedDraft>> RunAsync(int count, CancellationToken cancellationToken)
     {
-        var launcher = AgentLaunchers.Create(_lab, _agent.Agent);
+        var launcher = AgentLaunchers.Create(_lab.Platform(), _agent.Agent);
         if (launcher.Unavailable() is { } reason)
         {
             throw new CustosException($"シード作成役（{_agent.Agent}）を起動できません：" + reason);

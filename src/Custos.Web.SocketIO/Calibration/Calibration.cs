@@ -226,11 +226,13 @@ public sealed class Calibrator
         // 出口のプロキシは始めたときと同じ（AI の探索役で校正するときと、校正の後の AI の役のため）
         var egress = await Lab.EgressCheck.RunningAsync(_lab, cancellationToken).ConfigureAwait(false);
         await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress), cancellationToken).ConfigureAwait(false);
-        var baseFrom = _lab.Records.Activity().LastSeq;
+        // 証拠の範囲は、生の通信の通し番号（from より後、to まで）
+        var foundation = _lab.Platform().Foundation;
+        var baseFrom = foundation.TrafficSeq();
         var baseFindings = (await explore(cancellationToken).ConfigureAwait(false)).Select(f => f.Fingerprint).ToHashSet(StringComparer.Ordinal);
         _run.WriteJson("calibration/base.json", new JsonObject
         {
-            ["evidence"] = new JsonObject { ["session"] = Path.GetFileName(_lab.Records.Dir), ["from"] = baseFrom, ["to"] = _lab.Records.Activity().LastSeq },
+            ["evidence"] = new JsonObject { ["session"] = foundation.SessionId, ["from"] = baseFrom, ["to"] = foundation.TrafficSeq() },
         });
 
         // クラッシュ系は他のバグと同じビルドに入れない（第19.6節）。1件ずつ校正用ビルドを作る
@@ -239,7 +241,7 @@ public sealed class Calibrator
         {
             var clone = await SeedStore.PrepareCloneAsync(_lab.Workspace, [seed], "calib-" + seed.Id, cancellationToken).ConfigureAwait(false);
             await _lab.UpAsync(new UpOptions("test", new HashSet<string>(StringComparer.Ordinal), null, false, egress, clone), cancellationToken).ConfigureAwait(false);
-            var evidenceFrom = _lab.Records.Activity().LastSeq;
+            var evidenceFrom = _lab.Platform().Foundation.TrafficSeq();
             var found = await explore(cancellationToken).ConfigureAwait(false);
             var onlyPatched = found.Where(f => !baseFindings.Contains(f.Fingerprint) && f.Category != "coverage").ToList();
 
@@ -249,7 +251,7 @@ public sealed class Calibrator
                 ["seed"] = seed.Id,
                 ["detected"] = onlyPatched.Count > 0,
                 ["findings"] = new JsonArray(onlyPatched.Select(f => (JsonNode?)JsonValue.Create(f.Summary)).ToArray()),
-                ["evidence"] = new JsonObject { ["session"] = Path.GetFileName(_lab.Records.Dir), ["from"] = evidenceFrom, ["to"] = _lab.Records.Activity().LastSeq },
+                ["evidence"] = new JsonObject { ["session"] = _lab.Platform().Foundation.SessionId, ["from"] = evidenceFrom, ["to"] = _lab.Platform().Foundation.TrafficSeq() },
             });
             if (onlyPatched.Count > 0)
             {

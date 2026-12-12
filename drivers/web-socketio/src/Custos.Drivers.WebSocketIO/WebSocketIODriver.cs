@@ -92,7 +92,8 @@ public sealed class WebSocketIODriver : IDriver
                 "deploy/client.Dockerfile",
                 "drivers/web-socketio/testapi",
                 [settings.ProtocolPath],
-                ["/__verify/"]));
+                ["/__verify/"]),
+            new DriverAgentHints("Socket.IO のクライアントは require('socket.io-client') で使えます（{ path: '/socket.io', addTrailingSlash: false }）。", "socket.id"));
     }
 
     /// <inheritdoc />

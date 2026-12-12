@@ -402,6 +402,16 @@ public sealed class SentSchemaJudge : IJudge
     /// <inheritdoc />
     public string Name => "sent_schema";
 
+    /// <summary>事実のうち、アプリが送った名前の付いた知らせと要求（過去の試行のセッションを判定し直すとき）。</summary>
+    public static IReadOnlyList<SentMessage> SentOf(IEnumerable<Fact> facts)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        return facts.Messages()
+            .Where(m => m.Direction == MessageDirection.FromApp && m.Channel is MessageChannel.Event or MessageChannel.Request)
+            .Select(m => new SentMessage(m.Name, m.Payload?.DeepClone()))
+            .ToList();
+    }
+
     /// <inheritdoc />
     public Task<JudgeReport> JudgeAsync(JudgeContext context, CancellationToken cancellationToken)
     {

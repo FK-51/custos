@@ -1,7 +1,8 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
+using Custos.Core.Foundations;
 
-namespace Custos.Web.SocketIO.Agents;
+namespace Custos.Verification.Agents;
 
 /// <summary>
 /// OpenAI の Codex CLI（codex exec。0.174.0 の --help で確かめた選択肢）の起動。共通の手順は <see cref="SandboxAgentLauncher"/>。
@@ -24,8 +25,8 @@ public sealed class CodexLauncher : SandboxAgentLauncher
     public static readonly IReadOnlyList<string> DisabledFeatures = ["hooks", "plugins", "apps", "browser_use", "computer_use", "in_app_browser", "image_generation"];
 
     /// <summary>作る。</summary>
-    public CodexLauncher(Lab.Lab lab)
-        : base(lab)
+    public CodexLauncher(IPlatform platform)
+        : base(platform)
     {
     }
 
@@ -45,12 +46,12 @@ public sealed class CodexLauncher : SandboxAgentLauncher
     protected override string? AuthUnavailable() => ApiKey == null ? "CODEX_API_KEY も OPENAI_API_KEY もありません（Codex は API キーで動かします）" : null;
 
     /// <inheritdoc />
-    protected override Task<IReadOnlyList<string>> PrepareAsync(AgentRunRequest request, string container, string? execUser, Dictionary<string, string?> environment, CancellationToken cancellationToken)
+    protected override Task<SandboxCommand> PrepareAsync(AgentRunRequest request, string? execUser, Dictionary<string, string?> secrets, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(environment);
-        environment["CODEX_API_KEY"] = ApiKey;
-        return Task.FromResult(Arguments(container, request.Model, request.Tools.Count > 0, execUser));
+        ArgumentNullException.ThrowIfNull(secrets);
+        secrets["CODEX_API_KEY"] = ApiKey;
+        return Task.FromResult(Command(request.Model, request.Tools.Count > 0, execUser));
     }
 
     /// <inheritdoc />
@@ -66,14 +67,10 @@ public sealed class CodexLauncher : SandboxAgentLauncher
     /// <inheritdoc />
     protected override AgentRunResult Parse(string standardOutput, double seconds, string transcriptPath) => ParseOutput(standardOutput, seconds, transcriptPath);
 
-    /// <summary>起動のコマンドライン（docker exec から）。依頼は標準入力で渡す（最後の引数 -）。</summary>
-    public static IReadOnlyList<string> Arguments(string container, string? model, bool tools, string? execUser = null)
+    /// <summary>起動のコマンド（サンドボックスで動かす）。依頼は標準入力で渡す（最後の引数 -）。</summary>
+    public static SandboxCommand Command(string? model, bool tools, string? execUser = null)
     {
-        var args = new List<string> { "exec", "-i" };
-        args.AddRange(ExecUserArguments(execUser));
-        args.AddRange(["-e", "CODEX_API_KEY", "-e", "CODEX_HOME=" + Home]);
-        args.AddRange(ProxyEnvironment);
-        args.AddRange(["-w", "/workspace", container, "codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--color", "never", "-C", "/workspace"]);
+        var args = new List<string> { "codex", "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--color", "never", "-C", SandboxCommand.Workspace };
         args.AddRange(tools ? ["--dangerously-bypass-approvals-and-sandbox"] : ["--sandbox", "read-only", "--disable", "shell_tool"]);
         foreach (var feature in DisabledFeatures)
         {
@@ -87,7 +84,7 @@ public sealed class CodexLauncher : SandboxAgentLauncher
         }
 
         args.Add("-");
-        return args;
+        return new SandboxCommand(execUser, ["CODEX_API_KEY", "CODEX_HOME=" + Home], SandboxCommand.Workspace, args, Egress: true, Input: true);
     }
 
     /// <summary>

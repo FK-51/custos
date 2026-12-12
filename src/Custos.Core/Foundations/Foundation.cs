@@ -98,6 +98,9 @@ public interface IFoundation
     /// <summary>アプリを再起動し、応答するまで待つ。</summary>
     Task RestartAppAsync(CancellationToken cancellationToken);
 
+    /// <summary>AI の役を動かす、隔離された場所（サンドボックス）。</summary>
+    IAgentSandbox Sandbox { get; }
+
     /// <summary>アプリの実行環境（コンテナ）の中でコマンドを動かす（手のログの再生）。stdin を渡す。</summary>
     Task<IsolatedResult> ExecInAppAsync(IReadOnlyList<string> command, string? stdin, TimeSpan timeout, CancellationToken cancellationToken);
 
@@ -110,6 +113,50 @@ public interface IFoundation
 
 /// <summary>基盤で動かしたコマンドの結果。</summary>
 public sealed record IsolatedResult(bool Succeeded, string StandardOutput, string StandardError);
+
+/// <summary>
+/// AI の役を動かす、隔離された場所（設計書 第12.6節）。基盤が用意する（Web 群では Compose のサンドボックスのコンテナと出口のプロキシ）。
+/// 役の起動（エージェントごとの引数、認証、出力の読み方）は共通コアが受け持ち、ここはコマンドを隔離して動かす口だけを持つ。
+/// </summary>
+public interface IAgentSandbox
+{
+    /// <summary>使えない理由（設定でサンドボックスを使っていない）。使えれば null。</summary>
+    string? Unavailable();
+
+    /// <summary>作業用の複製の、管理側（ホスト）から見た場所。サンドボックスの中では <see cref="SandboxCommand.Workspace"/>。</summary>
+    string WorkspaceDir { get; }
+
+    /// <summary>外（モデルの API）への出口が使えない理由。使えれば null。</summary>
+    Task<string?> EgressUnavailableAsync(CancellationToken cancellationToken);
+
+    /// <summary>役を動かす利用者（作業用の複製に書き込める利用者）。null ならサンドボックスの既定。</summary>
+    Task<string?> UserAsync(CancellationToken cancellationToken);
+
+    /// <summary>コマンドがサンドボックスに入っているか。</summary>
+    Task<bool> HasCommandAsync(string executable, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// コマンドを動かす。secrets は起動したプロセスにだけ渡す環境変数（command.Environment には名前だけを書く）。
+    /// stdin を渡すときは command.Input を true にする。
+    /// </summary>
+    Task<ProcessResult> RunAsync(SandboxCommand command, IReadOnlyDictionary<string, string?> secrets, string? stdin, TimeSpan timeout, CancellationToken cancellationToken);
+
+    /// <summary>基盤での実際のコマンドライン（記録と確認のため。秘密の値は含まない）。</summary>
+    IReadOnlyList<string> CommandLine(SandboxCommand command);
+
+    /// <summary>サンドボックスから、判定器と検証設定に書き込めないことの確認（設計書 第27.2節の段階3の完了の条件）。</summary>
+    Task<JsonObject> WriteCheckAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// サンドボックスで動かすコマンド。User は利用者（<see cref="IAgentSandbox.UserAsync"/>）、Environment は環境変数（"名前" なら秘密から渡す、"名前=値" ならその値）、
+/// WorkingDirectory は中での作業の場所、Arguments はコマンドと引数。Egress なら出口のプロキシを通す。Input なら標準入力を渡す。
+/// </summary>
+public sealed record SandboxCommand(string? User, IReadOnlyList<string> Environment, string? WorkingDirectory, IReadOnlyList<string> Arguments, bool Egress, bool Input)
+{
+    /// <summary>サンドボックスの中の、作業用の複製の場所。</summary>
+    public const string Workspace = "/workspace";
+}
 
 /// <summary>基盤の部品（コンテナの中の部品など）との RPC の口。</summary>
 public interface IAgentSession

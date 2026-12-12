@@ -3,6 +3,9 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
 using Custos.Core.Config;
+using Custos.Core.Facts;
+using Custos.Core.Drivers;
+using Custos.Core.Foundations;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
@@ -11,9 +14,8 @@ using Custos.Core.Util;
 using Custos.Verification.Judges;
 using Custos.Verification.Probes;
 using Custos.Verification.Scenarios;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Agents;
+namespace Custos.Verification.Agents;
 
 /// <summary>
 /// 決定的な代役の探索役（AIを使わない。設計書 第27.2節の段階3を、API キーなしで一巡させるため。判断 D3）。
@@ -22,14 +24,14 @@ namespace Custos.Web.SocketIO.Agents;
 /// </summary>
 public sealed class ScriptedExplorer : IExplorer
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public ScriptedExplorer(Lab.Lab lab, Run run, Action<string> log)
+    public ScriptedExplorer(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -42,29 +44,27 @@ public sealed class ScriptedExplorer : IExplorer
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var kind = entry?.Kind ?? "free";
-        var file = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "explore", kind + ".yaml");
+        var file = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "explore", kind + ".yaml");
         if (!File.Exists(file))
         {
-            file = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "explore", "free.yaml");
+            file = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "explore", "free.yaml");
         }
 
-        await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var from = _lab.Records.Activity().LastSeq;
-        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
-        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
+        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        var from = _platform.Foundation.TrafficSeq();
+        var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
+        var runner = new ScenarioRunner(_platform, _run, _log);
         runner.Variables["target"] = JsonValue.Create(entry?.Target ?? string.Empty);
         runner.Variables["situation"] = JsonValue.Create(entry?.Situation ?? string.Empty);
         runner.Variables["seed"] = JsonValue.Create(seed);
         var scenario = Scenario.Load(file);
         var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
-        await _lab.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        var to = _lab.Records.Activity().LastSeq;
+        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        var to = _platform.Foundation.TrafficSeq();
 
         // 操作：ボットの着手と、シナリオで送ったイベント（記録と同じ形で書く）
         var actions = new List<TrialAction>();
-        var users = new Dictionary<string, string>(StringComparer.Ordinal);
-        var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-        var protocol = BotProtocolLoader.Load(_lab.Workspace);
+        var protocol = BotProtocolLoader.Load(_platform.Workspace);
         foreach (var step in result.Steps.Where(s => s.Ok))
         {
             if (step.Kind == "bot" && step.Data is JsonObject bot)
@@ -91,27 +91,15 @@ public sealed class ScriptedExplorer : IExplorer
             actions.Add(new TrialAction(step["user"]?.ToString() ?? string.Empty, step["event"]?.ToString() ?? string.Empty, step["args"] as JsonArray is { } stepArgs ? (JsonArray)stepArgs.DeepClone() : [], "確認対象のイベントを送った"));
         }
 
-        foreach (var user in actions.Select(a => a.User).Distinct(StringComparer.Ordinal))
-        {
-            try
-            {
-                var info = await client.CallObjectAsync("user.info", new JsonObject { ["user"] = user }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-                if (info["socket_id"]?.GetValue<string>() is { } socketId)
-                {
-                    users[user] = socketId;
-                }
-            }
-            catch (CustosException)
-            {
-            }
-        }
+        // 利用者ごとの接続の識別子（その利用者として最後に開いた接続に、アプリが付けたもの）
+        var users = TrialRecords.ConnectionIds(_platform.Driver.Facts(0), actions.Select(a => a.User));
 
         // 観測：段階1の機械判定
-        var reports = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+        var reports = await JudgeRunner.RunAsync(new JudgeContext(_platform, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = reports.SelectMany(r => r.Findings).Where(f => f.Stage == 1).ToList();
         var dir = $"trials/{trialId}";
         var evidence = new List<TrialEvidence>();
-        var recordsPath = _run.WriteText($"{dir}/records.jsonl", string.Join("\n", File.ReadLines(_lab.Records.EventsPath).Skip((int)Math.Max(0, from)).Take((int)Math.Max(0, to - from))));
+        var recordsPath = _run.WriteText($"{dir}/records.jsonl", TrialRecords.Text(_platform, from, to));
         evidence.Add(new TrialEvidence("records", Path.GetRelativePath(_run.Dir, recordsPath), "この試行の通信の記録"));
         var judgePath = _run.WriteText($"{dir}/judges.txt", JudgeRunner.Summarize(reports));
         evidence.Add(new TrialEvidence("log", Path.GetRelativePath(_run.Dir, judgePath), "機械判定の結果"));
@@ -120,7 +108,7 @@ public sealed class ScriptedExplorer : IExplorer
         var notes = new StringBuilder();
         notes.Append(CultureInfo.InvariantCulture, $"シナリオ {Path.GetFileName(file)}：{(result.Ok ? "最後まで実行" : "途中で失敗：" + result.Error)}。");
         notes.Append(findings.Count == 0 ? "機械判定で問題は見つからなかった。文面どおりかの判断はしていない（未確認）。" : $"機械判定で {findings.Count} 件：{findings[0].Summary}");
-        var session = Path.GetFileName(_lab.Records.Dir);
+        var session = _platform.Foundation.SessionId;
         return new TrialReport(
             trialId,
             entry?.Id ?? $"free:{trialId}",
@@ -145,14 +133,14 @@ public sealed class ScriptedExplorer : IExplorer
 /// <summary>AI のエージェントの探索役・攻撃役（agents.yaml か --agent で選んだエージェント。認証の手段があるときだけ動く）。</summary>
 public sealed class AgentExplorer : IExplorer
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly RoleAgent _agent;
 
     /// <summary>作る。agent.Role は explorer か attacker。</summary>
-    public AgentExplorer(Lab.Lab lab, Run run, RoleAgent agent)
+    public AgentExplorer(IPlatform platform, Run run, RoleAgent agent)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _agent = agent;
     }
@@ -163,18 +151,19 @@ public sealed class AgentExplorer : IExplorer
     /// <inheritdoc />
     public async Task<TrialReport> ExploreAsync(LedgerEntry? entry, string trialId, int seed, CancellationToken cancellationToken)
     {
-        await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var from = _lab.Records.Activity().LastSeq;
-        var launcher = AgentLaunchers.Create(_lab, _agent.Agent);
-        var url = _lab.PublicUrl.ToString().TrimEnd('/');
-        var system = _agent.Role == "attacker" ? RolePrompts.Attacker(url) : RolePrompts.Explorer(url);
+        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        var from = _platform.Foundation.TrafficSeq();
+        var launcher = AgentLaunchers.Create(_platform, _agent.Agent);
+        var url = (_platform.Foundation.PublicUrl ?? throw new CustosException("利用者側から見たアプリの入口がありません")).ToString().TrimEnd('/');
+        var hints = _platform.Driver.Declaration.AgentHints;
+        var system = _agent.Role == "attacker" ? RolePrompts.Attacker(url, hints) : RolePrompts.Explorer(url, hints);
         var assignment = entry == null
             ? "対象を指定しない自由な探索です。気になるところを確かめてください。"
             : $"確認対象：{entry.Kind} の「{entry.Target}」を、状況「{entry.Situation}」で使い、観点「{entry.Viewpoint}」を確かめてください。";
         var transcript = Path.Combine(_run.Dir, "trials", trialId, "transcript.txt");
-        var run = await launcher.RunAsync(new AgentRunRequest(_agent.Role, _agent.Model, system, AgentTools.Explore, RolePrompts.ReportSchema, assignment + "\nレポートは指定の JSON の形で返してください。", transcript), cancellationToken).ConfigureAwait(false);
-        await _lab.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        var to = _lab.Records.Activity().LastSeq;
+        var run = await launcher.RunAsync(new AgentRunRequest(_agent.Role, _agent.Model, system, AgentTools.Explore, RolePrompts.ReportSchema(hints), assignment + "\nレポートは指定の JSON の形で返してください。", transcript), cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        var to = _platform.Foundation.TrafficSeq();
         var output = run.Structured as JsonObject ?? [];
         var actions = (output["actions"] as JsonArray ?? []).OfType<JsonObject>()
             .Select(a => new TrialAction(a["user"]?.ToString() ?? string.Empty, a["event"]?.ToString() ?? string.Empty, a["args"] as JsonArray is { } args ? (JsonArray)args.DeepClone() : [], a["note"]?.ToString()))
@@ -185,8 +174,8 @@ public sealed class AgentExplorer : IExplorer
             users[pair.Key] = pair.Value?.ToString() ?? string.Empty;
         }
 
-        var session = Path.GetFileName(_lab.Records.Dir);
-        var recordsPath = _run.WriteText($"trials/{trialId}/records.jsonl", string.Join("\n", File.ReadLines(_lab.Records.EventsPath).Skip((int)Math.Max(0, from)).Take((int)Math.Max(0, to - from))));
+        var session = _platform.Foundation.SessionId;
+        var recordsPath = _run.WriteText($"trials/{trialId}/records.jsonl", TrialRecords.Text(_platform, from, to));
         var evidence = new List<TrialEvidence> { new("records", Path.GetRelativePath(_run.Dir, recordsPath), "この試行の通信の記録") };
         if (run.TranscriptPath != null)
         {
@@ -208,15 +197,15 @@ public sealed class AgentExplorer : IExplorer
 /// </summary>
 public sealed class Fixer
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly RoleAgent _agent;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public Fixer(Lab.Lab lab, Run run, RoleAgent agent, Action<string> log)
+    public Fixer(IPlatform platform, Run run, RoleAgent agent, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _agent = agent;
         _log = log;
@@ -225,11 +214,11 @@ public sealed class Fixer
     /// <summary>直す。成功したら、作業用の複製に差分が残る（コミットは呼び出し側が行う）。</summary>
     public async Task<(bool Changed, string Detail)> ProposeAsync(string bugId, string reproduction, CancellationToken cancellationToken)
     {
-        var workspace = _lab.Workspace.SandboxWorkspaceDir;
+        var workspace = _platform.Foundation.Sandbox.WorkspaceDir;
         string? explanation = null;
         if (!_agent.IsScripted)
         {
-            var launcher = AgentLaunchers.Create(_lab, _agent.Agent);
+            var launcher = AgentLaunchers.Create(_platform, _agent.Agent);
             var transcript = Path.Combine(_run.Dir, "fixes", bugId, "transcript.txt");
             var run = await launcher.RunAsync(new AgentRunRequest("fixer", _agent.Model, RolePrompts.Fixer, AgentTools.Change, null, $"不具合 {bugId} を直してください。\n再現手順と証拠：\n{reproduction}", transcript), cancellationToken).ConfigureAwait(false);
             if (!run.Ok)
@@ -241,10 +230,10 @@ public sealed class Fixer
         }
         else
         {
-            var patch = Path.Combine(_lab.Workspace.DataDir, "fixes", bugId + ".patch");
+            var patch = Path.Combine(_platform.Workspace.DataDir, "fixes", bugId + ".patch");
             if (!File.Exists(patch))
             {
-                return (false, $"修正の提案なし（{Path.GetRelativePath(_lab.Workspace.DataDir, patch)} がない）");
+                return (false, $"修正の提案なし（{Path.GetRelativePath(_platform.Workspace.DataDir, patch)} がない）");
             }
 
             var apply = await ProcessRunner.RunAsync("git", ["-C", workspace, "apply", "--index", patch], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -267,11 +256,11 @@ public sealed class Fixer
     /// 作業用の複製（サンドボックスの /workspace）を、対象アプリのリポジトリの今の HEAD にそろえ、変更と追跡していないファイルを消す。
     /// 修正をコミットした後（複製の HEAD は古いままで、次の修正の差分に前の修正が混じる）と、修正の前（前の役の変更を残さない）に使う。
     /// </summary>
-    public static async Task ResetWorkspaceAsync(Lab.Lab lab, CancellationToken cancellationToken)
+    public static async Task ResetWorkspaceAsync(IPlatform platform, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
-        var workspace = lab.Workspace.SandboxWorkspaceDir;
-        var fetch = await ProcessRunner.RunAsync("git", ["-C", workspace, "fetch", "--quiet", lab.Workspace.AppRepo, "HEAD"], timeout: TimeSpan.FromMinutes(2), cancellationToken: cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(platform);
+        var workspace = platform.Foundation.Sandbox.WorkspaceDir;
+        var fetch = await ProcessRunner.RunAsync("git", ["-C", workspace, "fetch", "--quiet", platform.Workspace.AppRepo, "HEAD"], timeout: TimeSpan.FromMinutes(2), cancellationToken: cancellationToken).ConfigureAwait(false);
         fetch.EnsureSuccess("作業用の複製を対象アプリの HEAD にそろえる（fetch）");
         (await ProcessRunner.RunAsync("git", ["-C", workspace, "reset", "--quiet", "--hard", "FETCH_HEAD"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("作業用の複製を対象アプリの HEAD にそろえる（reset）");
         (await ProcessRunner.RunAsync("git", ["-C", workspace, "clean", "-fdq"], timeout: TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false)).EnsureSuccess("作業用の複製を対象アプリの HEAD にそろえる（clean）");
@@ -285,14 +274,14 @@ public sealed class Fixer
 /// </summary>
 public sealed class LoopRunner
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public LoopRunner(Lab.Lab lab, Run run, Action<string> log)
+    public LoopRunner(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -307,11 +296,11 @@ public sealed class LoopRunner
         Func<IEnumerable<Finding>, string, IReadOnlyList<(string Fingerprint, string BugId, bool Created)>> register,
         CancellationToken cancellationToken)
     {
-        var definition = LedgerDefinition.Load(_lab.Workspace, _lab.Config);
+        var definition = LedgerDefinition.Load(_platform.Workspace, _platform.Config);
         var results = new List<LoopIteration>();
-        IExplorer explorer = explorerAgent.IsScripted ? new ScriptedExplorer(_lab, _run, _log) : new AgentExplorer(_lab, _run, explorerAgent);
-        var fixer = new Fixer(_lab, _run, fixerAgent, _log);
-        var sandbox = await SandboxWriteCheck.RunAsync(_lab, cancellationToken).ConfigureAwait(false);
+        IExplorer explorer = explorerAgent.IsScripted ? new ScriptedExplorer(_platform, _run, _log) : new AgentExplorer(_platform, _run, explorerAgent);
+        var fixer = new Fixer(_platform, _run, fixerAgent, _log);
+        var sandbox = await _platform.Foundation.Sandbox.WriteCheckAsync(cancellationToken).ConfigureAwait(false);
         _run.WriteJson("sandbox-write-check.json", sandbox);
         _log($"修正役のサンドボックスから判定器と設定に書き込めないこと：{(sandbox["ok"]?.GetValue<bool>() == true ? "確認した" : "書き込める（問題）")}");
         if (!fixerAgent.IsScripted && sandbox["workspace_writable"]?.GetValue<bool>() != true)
@@ -321,8 +310,8 @@ public sealed class LoopRunner
         for (var iteration = 1; iteration <= iterations; iteration++)
         {
             _log($"== ループ {iteration}/{iterations}");
-            var ledger = LedgerStore.Build(definition, LedgerStore.Load(_lab.Workspace));
-            var checker = new ReportChecker(_lab, definition, ledger);
+            var ledger = LedgerStore.Build(definition, LedgerStore.Load(_platform.Workspace));
+            var checker = new ReportChecker(_platform, definition, ledger);
 
             // 割り当て：未確認のものを重大度の高い順に。予算の一部は自由な探索
             var free = Math.Max(targetsPerIteration > 1 ? 1 : 0, (int)Math.Round(targetsPerIteration * definition.FreeShare));
@@ -350,7 +339,7 @@ public sealed class LoopRunner
             var registered = register(bugFindings, explorer.Name);
             var withBugs = checkedReports.Select(r => (r.Report with { BugIds = registered.Where(x => bugFindings.Any(f => f.Fingerprint == x.Fingerprint && f.Summary.Contains(r.Report.TargetId, StringComparison.Ordinal))).Select(x => x.BugId).ToList() }, r.Check)).ToList();
             ledger = LedgerStore.Apply(ledger, withBugs);
-            LedgerStore.Save(_lab.Workspace, ledger);
+            LedgerStore.Save(_platform.Workspace, ledger);
 
             // 登録簿の ID をレポートのファイルにも書く（custos fix と抜き取りが、不具合からレポートを引けるように。以前は書く前のレポートだけが残った）
             foreach (var (report, _) in withBugs.Where(w => w.Item1.BugIds.Count > 0))
@@ -359,7 +348,7 @@ public sealed class LoopRunner
             }
 
             // 段階1の機械判定（ボットの対局）
-            var (_, machine, _) = await new BotPlayRunner(_lab.Platform(), _run, _log).RunAsync(1, iteration, true, cancellationToken).ConfigureAwait(false);
+            var (_, machine, _) = await new BotPlayRunner(_platform, _run, _log).RunAsync(1, iteration, true, cancellationToken).ConfigureAwait(false);
             var machineRegistered = register(machine, $"custos-bot@{FrameworkInfo.Version}");
             var newBugs = registered.Concat(machineRegistered).Where(r => r.Created).Select(r => r.BugId).Distinct(StringComparer.Ordinal).ToList();
 
@@ -407,14 +396,14 @@ public sealed class LoopRunner
 /// </summary>
 public sealed class HiddenRunner
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public HiddenRunner(Lab.Lab lab, Run run, Action<string> log)
+    public HiddenRunner(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -422,7 +411,7 @@ public sealed class HiddenRunner
     /// <summary>回す。返り値は結果と見つけたもの。</summary>
     public async Task<(JsonObject Summary, IReadOnlyList<Finding> Findings)> RunAsync(int visibleRuns, CancellationToken cancellationToken)
     {
-        var dir = Path.Combine(_lab.Workspace.VerifyRepo, "hidden-scenarios");
+        var dir = Path.Combine(_platform.Workspace.VerifyRepo, "hidden-scenarios");
         var files = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.yaml").Order(StringComparer.Ordinal).ToList() : [];
         var findings = new List<Finding>();
         if (files.Count == 0)
@@ -440,7 +429,7 @@ public sealed class HiddenRunner
             rows.Add(new JsonObject { ["scenario"] = Path.GetFileName(file), ["kind"] = "hidden", ["failed"] = failed, ["detail"] = detail });
         }
 
-        var visible = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "bot-game.yaml");
+        var visible = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "bot-game.yaml");
         var visibleFailures = 0;
         for (var i = 1; i <= visibleRuns && File.Exists(visible); i++)
         {
@@ -475,19 +464,50 @@ public sealed class HiddenRunner
 
     private async Task<(bool Failed, string Detail, IReadOnlyList<Finding> Findings)> RunOneAsync(string file, Dictionary<string, JsonNode?> variables, CancellationToken cancellationToken)
     {
-        await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
-        var runner = new ScenarioRunner(_lab.Platform(), null, _log);
+        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
+        var runner = new ScenarioRunner(_platform, null, _log);
         foreach (var pair in variables)
         {
             runner.Variables[pair.Key] = pair.Value;
         }
 
         var result = await runner.RunAsync(Scenario.Load(file), cancellationToken).ConfigureAwait(false);
-        await _lab.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        var judges = await JudgeRunner.RunAsync(new JudgeContext(_platform, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = judges.SelectMany(r => r.Findings).Where(f => f.Stage == 1 && f.Category != "coverage").ToList();
         var failed = !result.Ok || findings.Count > 0;
         return (failed, result.Ok ? (findings.Count == 0 ? "合格" : findings[0].Summary) : "シナリオの失敗：" + result.Error, findings);
+    }
+}
+
+/// <summary>
+/// 試行の通信の記録。範囲は基盤の生の通信の通し番号（from より後、to まで）で表す（プロセスをまたいでも変わらない）。
+/// 証拠のファイルには、範囲の事実を1行に1件で書く。
+/// </summary>
+public static class TrialRecords
+{
+    /// <summary>範囲の事実（生の通信から作ったもの）を、1行に1件で書いた文。</summary>
+    public static string Text(IPlatform platform, long from, long to)
+    {
+        ArgumentNullException.ThrowIfNull(platform);
+        return string.Join("\n", platform.Driver.Facts(0).WithinRaw(from, to).Select(FactLog.Serialize));
+    }
+
+    /// <summary>利用者ごとの接続の識別子（その利用者として最後に開いた接続に、アプリが付けたもの）。開いた接続のない利用者は入れない。</summary>
+    public static Dictionary<string, string> ConnectionIds(IReadOnlyList<Fact> facts, IEnumerable<string> users)
+    {
+        ArgumentNullException.ThrowIfNull(facts);
+        ArgumentNullException.ThrowIfNull(users);
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var user in users.Distinct(StringComparer.Ordinal))
+        {
+            if (facts.OfType<ConnectionFact>().LastOrDefault(c => c.Event == ConnectionEvent.Opened && c.User == user && c.AppId != null)?.AppId is { } appId)
+            {
+                result[user] = appId;
+            }
+        }
+
+        return result;
     }
 }

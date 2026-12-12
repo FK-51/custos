@@ -180,6 +180,8 @@ public sealed class FactsJudgingTests
 
         public Task RestartAppAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+        public IAgentSandbox Sandbox => throw new InvalidOperationException("サンドボックスはない");
+
         public Task<IsolatedResult> ExecInAppAsync(IReadOnlyList<string> command, string? stdin, TimeSpan timeout, CancellationToken cancellationToken) => throw new InvalidOperationException("アプリはない");
 
         public Task<IsolatedResult> RunIsolatedAsync(string image, IReadOnlyDictionary<string, string> readOnlyMounts, string entrypoint, IReadOnlyList<string> args, string? stdin, TimeSpan timeout, CancellationToken cancellationToken) => throw new InvalidOperationException("道具はない");

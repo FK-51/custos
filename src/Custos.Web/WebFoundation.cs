@@ -20,7 +20,11 @@ public sealed class WebFoundation : IFoundation
     {
         ArgumentNullException.ThrowIfNull(lab);
         _lab = lab;
+        Sandbox = new Agents.WebAgentSandbox(lab);
     }
+
+    /// <inheritdoc />
+    public IAgentSandbox Sandbox { get; }
 
     /// <summary>中身の検証環境（基盤の中と、作り替えの間の部品だけが使う）。</summary>
     public Lab.Lab Lab => _lab;

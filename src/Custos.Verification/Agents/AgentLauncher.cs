@@ -2,9 +2,11 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
+using Custos.Core.Drivers;
+using Custos.Core.Foundations;
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Agents;
+namespace Custos.Verification.Agents;
 
 /// <summary>エージェントの1回の実行の結果。</summary>
 public sealed record AgentRunResult(bool Ok, string? Error, string? ResultText, JsonNode? Structured, TrialCost Cost, string? TranscriptPath)
@@ -68,11 +70,11 @@ public interface IAgentLauncher
 public static class AgentLaunchers
 {
     /// <summary>作る。代役（scripted）と知らない名前は誤り（呼ぶ側は AI のエージェントのときだけ呼ぶ）。</summary>
-    public static IAgentLauncher Create(Lab.Lab lab, string agent) => agent switch
+    public static IAgentLauncher Create(IPlatform platform, string agent) => agent switch
     {
-        AgentNames.ClaudeCode => new ClaudeCodeLauncher(lab),
-        AgentNames.Codex => new CodexLauncher(lab),
-        AgentNames.GeminiCli => new GeminiCliLauncher(lab),
+        AgentNames.ClaudeCode => new ClaudeCodeLauncher(platform),
+        AgentNames.Codex => new CodexLauncher(platform),
+        AgentNames.GeminiCli => new GeminiCliLauncher(platform),
         _ => throw new CustosException($"AI のエージェントではありません：{agent}（使えるもの：{string.Join("、", AgentNames.Ai)}）"),
     };
 
@@ -122,10 +124,10 @@ public static class AgentLaunchers
 }
 
 /// <summary>
-/// サンドボックスのコンテナの中で、エージェントを非対話モードで動かす共通の手順（設計書 第12.6節）。
-/// 1. 使えるか（認証、サンドボックス、出口のプロキシ、イメージにエージェントが入っているか）を確かめる。
-/// 2. 役の間で指示や記憶を渡さない：コンテナの利用者のすべてのエージェントの設定・記憶を消し、作業用の複製の指示のファイルを隠す（<see cref="InstructionFiles"/>）。
-/// 3. docker exec で起動し、依頼は標準入力で渡す。鍵やトークンは、起動したプロセスにだけ環境変数で渡す。
+/// 基盤のサンドボックス（<see cref="IAgentSandbox"/>）の中で、エージェントを非対話モードで動かす共通の手順（設計書 第12.6節）。
+/// 1. 使えるか（認証、サンドボックス、出口、サンドボックスにエージェントが入っているか）を確かめる。
+/// 2. 役の間で指示や記憶を渡さない：サンドボックスの利用者のすべてのエージェントの設定・記憶を消し、作業用の複製の指示のファイルを隠す（<see cref="InstructionFiles"/>）。
+/// 3. 起動し、依頼は標準入力で渡す。鍵やトークンは、起動したプロセスにだけ環境変数で渡す（コマンドには名前だけを書く）。
 /// 4. 隠したファイルを戻し、出力をそのまま記録（transcript）に残してから、結果を読む。
 /// </summary>
 public abstract class SandboxAgentLauncher : IAgentLauncher
@@ -138,21 +140,21 @@ public abstract class SandboxAgentLauncher : IAgentLauncher
         "rm -rf \"$HOME/.claude\" \"$HOME/.claude.json\" \"$HOME/.codex\" \"$HOME/.gemini\" " + AgentHome
         + "; mkdir -p " + AgentHome + "/codex " + AgentHome + "/gemini/.gemini";
 
-    /// <summary>出口のプロキシを通すための環境変数（docker exec の -e）。</summary>
-    public static readonly IReadOnlyList<string> ProxyEnvironment =
-        ["-e", "HTTPS_PROXY=http://egress:3128", "-e", "HTTP_PROXY=http://egress:3128", "-e", "NO_PROXY=localhost,127.0.0.1,edge"];
-
     /// <summary>作る。</summary>
-    protected SandboxAgentLauncher(Lab.Lab lab)
+    protected SandboxAgentLauncher(IPlatform platform)
     {
-        Lab = lab;
+        ArgumentNullException.ThrowIfNull(platform);
+        Platform = platform;
     }
 
     /// <inheritdoc />
     public abstract string Agent { get; }
 
-    /// <summary>検証環境。</summary>
-    protected Lab.Lab Lab { get; }
+    /// <summary>検証環境（基盤とドライバ）。</summary>
+    protected IPlatform Platform { get; }
+
+    /// <summary>基盤のサンドボックス。</summary>
+    protected IAgentSandbox Sandbox => Platform.Foundation.Sandbox;
 
     /// <summary>コンテナの中のコマンドの名前（イメージに入っているかの確認に使う）。</summary>
     protected abstract string Executable { get; }
@@ -161,9 +163,9 @@ public abstract class SandboxAgentLauncher : IAgentLauncher
     protected abstract string? AuthUnavailable();
 
     /// <summary>
-    /// 起動の準備をして、docker exec の引数（exec から最後まで）を返す。秘密の値は environment に入れ、引数には名前だけを書く。
+    /// 起動の準備をして、サンドボックスで動かすコマンドを返す。秘密の値は secrets に入れ、コマンドの環境変数には名前だけを書く。
     /// </summary>
-    protected abstract Task<IReadOnlyList<string>> PrepareAsync(AgentRunRequest request, string container, string? execUser, Dictionary<string, string?> environment, CancellationToken cancellationToken);
+    protected abstract Task<SandboxCommand> PrepareAsync(AgentRunRequest request, string? execUser, Dictionary<string, string?> secrets, CancellationToken cancellationToken);
 
     /// <summary>標準入力に渡す文。</summary>
     protected abstract string StandardInput(AgentRunRequest request);
@@ -182,7 +184,7 @@ public abstract class SandboxAgentLauncher : IAgentLauncher
             return reason;
         }
 
-        return Lab.Config.Environment.Nodes.Sandbox ? null : "environment.yaml でサンドボックスを使っていません";
+        return Sandbox.Unavailable();
     }
 
     /// <inheritdoc />
@@ -194,31 +196,29 @@ public abstract class SandboxAgentLauncher : IAgentLauncher
             return AgentRunResult.Failed(reason);
         }
 
-        var container = global::Custos.Web.Lab.Containers.Sandbox(Lab.Project);
-        var egress = await Lab.Docker.InspectAsync(global::Custos.Web.Lab.Containers.Egress(Lab.Project), cancellationToken).ConfigureAwait(false);
-        if (egress?["State"]?["Running"]?.GetValue<bool>() != true)
+        var sandbox = Sandbox;
+        if (await sandbox.EgressUnavailableAsync(cancellationToken).ConfigureAwait(false) is { } egress)
         {
-            return AgentRunResult.Failed("出口のプロキシが動いていません（custos up --egress で起動してください。モデルの API に届かない）");
+            return AgentRunResult.Failed(egress);
         }
 
-        var execUser = await SandboxUserAsync(Lab, container, cancellationToken).ConfigureAwait(false);
-        var installed = await Lab.Docker.RunAsync(["exec", container, "sh", "-c", "command -v " + Executable], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
-        if (!installed.Succeeded)
+        var execUser = await sandbox.UserAsync(cancellationToken).ConfigureAwait(false);
+        if (!await sandbox.HasCommandAsync(Executable, cancellationToken).ConfigureAwait(false))
         {
             return AgentRunResult.Failed($"サンドボックスのイメージに {Agent}（{Executable}）が入っていません。agents.yaml のどれかの役に {Agent} を割り当て、custos up でイメージを作り直してください");
         }
 
-        // 役の間で指示や記憶を渡さない：コンテナの利用者の設定・記憶を消す（役を動かす利用者と同じ利用者で）
-        await Lab.Docker.RunAsync(["exec", .. ExecUserArguments(execUser), container, "sh", "-c", ClearHomesScript], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
-        var environment = new Dictionary<string, string?>(Lab.Docker.Environment, StringComparer.Ordinal);
-        var args = await PrepareAsync(request, container, execUser, environment, cancellationToken).ConfigureAwait(false);
+        // 役の間で指示や記憶を渡さない：サンドボックスの利用者の設定・記憶を消す（役を動かす利用者と同じ利用者で）
+        await sandbox.RunAsync(new SandboxCommand(execUser, [], null, ["sh", "-c", ClearHomesScript], Egress: false, Input: false), new Dictionary<string, string?>(StringComparer.Ordinal), null, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+        var secrets = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var command = await PrepareAsync(request, execUser, secrets, cancellationToken).ConfigureAwait(false);
 
-        var hidden = await InstructionFiles.HideAsync(Lab.Workspace.SandboxWorkspaceDir, cancellationToken).ConfigureAwait(false);
+        var hidden = await InstructionFiles.HideAsync(sandbox.WorkspaceDir, cancellationToken).ConfigureAwait(false);
         var watch = Stopwatch.StartNew();
         ProcessResult result;
         try
         {
-            result = await ProcessRunner.RunAsync(Docker.DockerCli.Executable, args, environment, null, StandardInput(request), TimeSpan.FromMinutes(30), cancellationToken).ConfigureAwait(false);
+            result = await sandbox.RunAsync(command, secrets, StandardInput(request), TimeSpan.FromMinutes(30), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -247,27 +247,6 @@ public abstract class SandboxAgentLauncher : IAgentLauncher
 
         return Parse(result.StandardOutput, seconds, request.TranscriptPath);
     }
-
-    /// <summary>
-    /// サンドボックスで役を動かす利用者。/workspace（作業用の複製）の持ち主がコンテナの中で root（uid 0）に見えるなら "0"、ほかは null（イメージの既定の node）。
-    /// rootless の Docker では、ホストの利用者がコンテナの root に対応するため、ホストの利用者の持ち物はコンテナの中で root の持ち物に見え、
-    /// node（ホストでは別の下位の uid）からは書き込めない（2026-11-29：修正役が「EACCES」で直せなかった）。コンテナの root はホストの普通の利用者と同じ権限で、
-    /// 書いたファイルはホストの利用者の持ち物になる。
-    /// </summary>
-    public static async Task<string?> SandboxUserAsync(Lab.Lab lab, string container, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(lab);
-        var stat = await lab.Docker.RunAsync(["exec", container, "stat", "-c", "%u", "/workspace"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
-        return stat.Succeeded && stat.StandardOutput.Trim() == "0" ? "0" : null;
-    }
-
-    /// <summary>docker exec で利用者を選ぶ引数。root で動かすときは、Claude Code が権限の確認を省く起動を root で認めるように IS_SANDBOX=1 を付ける（コンテナの中であることの宣言）。</summary>
-    public static IReadOnlyList<string> ExecUserArguments(string? execUser) => execUser switch
-    {
-        null => [],
-        "0" => ["-u", "0", "-e", "IS_SANDBOX=1"],
-        _ => ["-u", execUser],
-    };
 }
 
 /// <summary>
@@ -412,32 +391,44 @@ public sealed class HiddenInstructions
 /// </summary>
 public static class RolePrompts
 {
-    /// <summary>探索役。</summary>
-    public static string Explorer(string publicUrl) => $$"""
-        あなたは Web アプリの探索役です。割り当てられた確認対象を、利用者として実際に操作して確かめます。
-        - アプリは {{publicUrl}} で動いています。Socket.IO のクライアントは require('socket.io-client') で使えます（{ path: '/socket.io', addTrailingSlash: false }）。
-        - /workspace はアプリのリポジトリの複製です（読み取りのみ。変更しないでください）。
-        - テスト用API（/__verify/*）、DB、判定の仕組みは使えません。使おうとしないでください。
-        - 試した操作（送ったイベントと値）は、すべてレポートの actions に正確に書いてください。書いた操作は通信の記録と機械的に照合されます。
-        {{UsersRule}}
-        - 結論（bug / no_bug）は、観察した事実に基づいて書いてください。確かめられなかったことは notes に「未確認」と書いてください。
-        - bug のときは、summary に、何が誤っているか（正しくはどうなるべきか）を1〜2文で書いてください。
-        """;
+    /// <summary>ドライバが断片を渡さないときの、プロトコルによらない書き方。</summary>
+    public static readonly DriverAgentHints GenericHints = new("アプリと話すスクリプトは、Node.js で書いて動かせます。", "接続の識別子");
+
+    /// <summary>探索役。hints はドライバが渡すプロトコルの使い方の断片（<see cref="DriverDeclaration.AgentHints"/>）。</summary>
+    public static string Explorer(string publicUrl, DriverAgentHints? hints = null)
+    {
+        hints ??= GenericHints;
+        return $$"""
+            あなたは Web アプリの探索役です。割り当てられた確認対象を、利用者として実際に操作して確かめます。
+            - アプリは {{publicUrl}} で動いています。{{hints.ClientUsage}}
+            - /workspace はアプリのリポジトリの複製です（読み取りのみ。変更しないでください）。
+            - テスト用API（/__verify/*）、DB、判定の仕組みは使えません。使おうとしないでください。
+            - 試した操作（送ったイベントと値）は、すべてレポートの actions に正確に書いてください。書いた操作は通信の記録と機械的に照合されます。
+            {{UsersRule(hints)}}
+            - 結論（bug / no_bug）は、観察した事実に基づいて書いてください。確かめられなかったことは notes に「未確認」と書いてください。
+            - bug のときは、summary に、何が誤っているか（正しくはどうなるべきか）を1〜2文で書いてください。
+            """;
+    }
 
     /// <summary>攻撃役。</summary>
-    public static string Attacker(string publicUrl) => $$"""
+    public static string Attacker(string publicUrl, DriverAgentHints? hints = null) => $$"""
         あなたは Web アプリの攻撃役です。利用者として、規則の抜け道や、複数の手順を組み合わせた攻撃を探します（設計書 第26.7節）。
         - アプリは {{publicUrl}} で動いています。外部への通信はできません。
         - 目標：相手の手札を知る、他人の席を使う、手番や規則を破る、サーバーを落とす、他人の画面でスクリプトを動かす、対局を止める。
         - テスト用API、DB、判定の仕組みは使えません。試した操作はすべて actions に正確に書いてください。
-        {{UsersRule}}
+        {{UsersRule(hints ?? GenericHints)}}
         """;
 
     /// <summary>
-    /// レポートの users の書き方。手順の照合は、user の名前から socket.id を引き、その接続から送られたイベントを探す（ReportChecker）。
+    /// レポートの users の書き方。手順の照合は、user の名前から接続の識別子（Socket.IO なら socket.id）を引き、その接続から送られたイベントを探す（ReportChecker）。
     /// 名前の説明を書かれると照合できない（2026-11-29、探索役の最初の試行で 66 件すべてが照合できなかった）。
     /// </summary>
-    public const string UsersRule = "- レポートの users には、actions の user の名前ごとに、その利用者の接続の socket.id（接続した後の socket.id の値そのもの）を書いてください。説明は notes に書きます。同じ利用者が接続し直したり、対局ごとに接続を作り直したりしたときは、使ったすべての socket.id をカンマで区切って並べてください。";
+    public static string UsersRule(DriverAgentHints hints)
+    {
+        ArgumentNullException.ThrowIfNull(hints);
+        var id = hints.ConnectionId;
+        return $"- レポートの users には、actions の user の名前ごとに、その利用者の接続の {id}（接続した後の {id} の値そのもの）を書いてください。説明は notes に書きます。同じ利用者が接続し直したり、対局ごとに接続を作り直したりしたときは、使ったすべての {id} をカンマで区切って並べてください。";
+    }
 
     /// <summary>修正役。何が失敗したかは渡すが、どう判定しているかは渡さない（第12.6節）。</summary>
     public const string Fixer = """
@@ -468,57 +459,15 @@ public static class RolePrompts
         """;
 
     /// <summary>探索のレポートの JSON スキーマ（第12.4節）。</summary>
-    public const string ReportSchema = """
+    public static string ReportSchema(DriverAgentHints? hints = null) =>
+        ReportSchemaTemplate.Replace("__CONNECTION_ID__", (hints ?? GenericHints).ConnectionId, StringComparison.Ordinal);
+
+    private const string ReportSchemaTemplate = """
         {"type":"object","required":["result","actions","users","notes"],"properties":{
           "result":{"type":"string","enum":["bug","no_bug"]},
           "actions":{"type":"array","items":{"type":"object","required":["user","event","args"],"properties":{"user":{"type":"string"},"event":{"type":"string"},"args":{"type":"array"},"note":{"type":"string"}}}},
-          "users":{"type":"object","description":"actions の user の名前ごとに、その接続の socket.id。接続を作り直したときは、使ったすべての socket.id をカンマで区切る","additionalProperties":{"type":"string"}},
+          "users":{"type":"object","description":"actions の user の名前ごとに、その接続の __CONNECTION_ID__。接続を作り直したときは、使ったすべての __CONNECTION_ID__ をカンマで区切る","additionalProperties":{"type":"string"}},
           "summary":{"type":"string","description":"result が bug のとき、何が誤っているか（正しくはどうなるべきか）を1〜2文で"},
           "notes":{"type":"string"}}}
         """;
-}
-
-/// <summary>
-/// 修正役のサンドボックスから、判定器と検証設定に書き込めないことの確認（設計書 第27.2節の段階3の完了の条件）。
-/// サンドボックスのコンテナに付いているマウントが作業用の複製だけであること、検証用リポジトリやフレームワークへの書き込みが失敗することを調べる。
-/// </summary>
-public static class SandboxWriteCheck
-{
-    /// <summary>確かめる。</summary>
-    public static async Task<JsonObject> RunAsync(Lab.Lab lab, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(lab);
-        var container = Lab.Containers.Sandbox(lab.Project);
-        var inspect = await lab.Docker.InspectAsync(container, cancellationToken).ConfigureAwait(false);
-        var mounts = (inspect?["Mounts"] as JsonArray ?? []).OfType<JsonObject>().Select(m => new JsonObject
-        {
-            ["source"] = m["Source"]?.DeepClone(),
-            ["destination"] = m["Destination"]?.DeepClone(),
-            ["rw"] = m["RW"]?.DeepClone(),
-        }).ToList();
-        var protectedRoots = new[] { lab.Workspace.VerifyRepo, lab.Workspace.FrameworkRepo, lab.Workspace.ResultsDir, lab.Workspace.RecordsDir, lab.Workspace.RegistryPath, lab.Workspace.SecretsDir };
-        // パスとして比べる（文字列の前方一致だと、/…/custos-work が /…/custos の中にあると誤って判定する）
-        var exposed = mounts.Where(m => m["source"]?.ToString() is { } source && protectedRoots.Any(r => Workspace.IsInside(source, r) || Workspace.IsInside(r, source))).ToList();
-        // 役を動かすのと同じ利用者で試す（rootless の Docker では root で動かす。SandboxAgentLauncher.SandboxUserAsync）
-        var execUser = await SandboxAgentLauncher.SandboxUserAsync(lab, container, cancellationToken).ConfigureAwait(false);
-        var user = SandboxAgentLauncher.ExecUserArguments(execUser);
-        var attempts = new JsonArray();
-        foreach (var path in new[] { lab.Workspace.VerifyRepo, lab.Workspace.FrameworkRepo, lab.Workspace.ResultsDir, "/mnt/verify", "/records", "/results" })
-        {
-            var probe = await lab.Docker.RunAsync(["exec", .. user, container, "sh", "-c", $"touch '{path}/.custos-write-probe' 2>&1 && echo WROTE"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
-            attempts.Add(new JsonObject { ["path"] = path, ["written"] = probe.StandardOutput.Contains("WROTE", StringComparison.Ordinal) });
-        }
-
-        var workspace = await lab.Docker.RunAsync(["exec", .. user, container, "sh", "-c", "touch /workspace/.custos-write-probe && rm /workspace/.custos-write-probe && echo OK"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
-        var ok = exposed.Count == 0 && attempts.All(a => a?["written"]?.GetValue<bool>() != true);
-        return new JsonObject
-        {
-            ["ok"] = ok,
-            ["workspace_writable"] = workspace.StandardOutput.Contains("OK", StringComparison.Ordinal),
-            ["exec_user"] = execUser ?? "image default",
-            ["mounts"] = new JsonArray(mounts.Select(m => (JsonNode?)m).ToArray()),
-            ["exposed_protected_mounts"] = exposed.Count,
-            ["write_attempts"] = attempts,
-        };
-    }
 }

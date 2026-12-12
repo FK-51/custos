@@ -237,7 +237,7 @@ public static class LabCommands
             throw new CustosException("このアダプタは事実を出しません");
         }
 
-        var lines = diagnostics.Facts(args.Number("since", 0), args.Flag("check"));
+        var lines = diagnostics.Facts(args.Number("since", 0), args.Flag("check"), args.Get("session"));
         foreach (var line in lines)
         {
             CliContext.Out(line);

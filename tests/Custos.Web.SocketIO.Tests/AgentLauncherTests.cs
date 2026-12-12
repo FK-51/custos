@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Agents;
+using Custos.Verification.Agents;
+using Custos.Web.Agents;
 
 namespace Custos.Web.SocketIO.Tests;
 
@@ -28,7 +29,7 @@ public sealed class AgentLauncherTests : IDisposable
     [Fact]
     public void CodexGetsOnlyTheKeyNameAndReadsThePromptFromStdin()
     {
-        var args = CodexLauncher.Arguments("p-sandbox", "gpt-6-codex", tools: true).ToList();
+        var args = WebAgentSandbox.CommandLine("p-sandbox", CodexLauncher.Command("gpt-6-codex", tools: true)).ToList();
         Assert.Equal(["exec", "-i", "-e", "CODEX_API_KEY"], args.Take(4));
         Assert.Contains("CODEX_HOME=" + CodexLauncher.Home, args);
         Assert.Contains("HTTPS_PROXY=http://egress:3128", args);
@@ -40,7 +41,7 @@ public sealed class AgentLauncherTests : IDisposable
         Assert.Equal("-", args[^1]);
 
         // 道具なしの役：シェルの道具を外し、読むだけ
-        var none = CodexLauncher.Arguments("p-sandbox", null, tools: false, execUser: "0").ToList();
+        var none = WebAgentSandbox.CommandLine("p-sandbox", CodexLauncher.Command(null, tools: false, execUser: "0")).ToList();
         Assert.Equal(["exec", "-i", "-u", "0", "-e", "IS_SANDBOX=1"], none.Take(6));
         Assert.DoesNotContain("--dangerously-bypass-approvals-and-sandbox", none);
         Assert.Equal("read-only", none[none.IndexOf("--sandbox") + 1]);
@@ -94,14 +95,14 @@ public sealed class AgentLauncherTests : IDisposable
     [Fact]
     public void GeminiArgumentsAndOutput()
     {
-        var args = GeminiCliLauncher.Arguments("p-sandbox", "gemini-3-pro", tools: true).ToList();
+        var args = WebAgentSandbox.CommandLine("p-sandbox", GeminiCliLauncher.Command("gemini-3-pro", tools: true)).ToList();
         Assert.Equal(["exec", "-i", "-e", "GEMINI_API_KEY"], args.Take(4));
         Assert.Contains("GEMINI_CLI_HOME=" + GeminiCliLauncher.Home, args);
         Assert.Equal("json", args[args.IndexOf("--output-format") + 1]);
         Assert.Equal("yolo", args[args.IndexOf("--approval-mode") + 1]);
         Assert.Equal("gemini-3-pro", args[args.IndexOf("--model") + 1]);
         Assert.Equal(GeminiCliLauncher.PromptSuffix, args[^1]);
-        Assert.DoesNotContain("--approval-mode", GeminiCliLauncher.Arguments("p-sandbox", null, tools: false));
+        Assert.DoesNotContain("--approval-mode", WebAgentSandbox.CommandLine("p-sandbox", GeminiCliLauncher.Command(null, tools: false)));
 
         var output = """
             Loaded cached credentials.

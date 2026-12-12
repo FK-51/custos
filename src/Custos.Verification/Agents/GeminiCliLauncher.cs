@@ -1,7 +1,8 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
+using Custos.Core.Foundations;
 
-namespace Custos.Web.SocketIO.Agents;
+namespace Custos.Verification.Agents;
 
 /// <summary>
 /// Google の Gemini CLI（gemini -p。0.71 の --help と同梱の文書で確かめた選択肢と設定）の起動。共通の手順は <see cref="SandboxAgentLauncher"/>。
@@ -25,8 +26,8 @@ public sealed class GeminiCliLauncher : SandboxAgentLauncher
         ["run_shell_command", "read_file", "list_directory", "glob", "grep_search", "write_file", "replace", "google_web_search", "web_fetch", "save_memory"];
 
     /// <summary>作る。</summary>
-    public GeminiCliLauncher(Lab.Lab lab)
-        : base(lab)
+    public GeminiCliLauncher(IPlatform platform)
+        : base(platform)
     {
     }
 
@@ -80,14 +81,15 @@ public sealed class GeminiCliLauncher : SandboxAgentLauncher
     protected override string? AuthUnavailable() => ApiKey == null ? "GEMINI_API_KEY がありません（Gemini CLI は API キーで動かします）" : null;
 
     /// <inheritdoc />
-    protected override async Task<IReadOnlyList<string>> PrepareAsync(AgentRunRequest request, string container, string? execUser, Dictionary<string, string?> environment, CancellationToken cancellationToken)
+    protected override async Task<SandboxCommand> PrepareAsync(AgentRunRequest request, string? execUser, Dictionary<string, string?> secrets, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(environment);
-        environment["GEMINI_API_KEY"] = ApiKey;
-        var write = await Lab.Docker.RunAsync(["exec", "-i", .. ExecUserArguments(execUser), container, "sh", "-c", $"cat > {Home}/.gemini/settings.json"], TimeSpan.FromSeconds(30), Settings(request.Tools), cancellationToken: cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(secrets);
+        secrets["GEMINI_API_KEY"] = ApiKey;
+        var settings = new SandboxCommand(execUser, [], null, ["sh", "-c", $"cat > {Home}/.gemini/settings.json"], Egress: false, Input: true);
+        var write = await Sandbox.RunAsync(settings, new Dictionary<string, string?>(StringComparer.Ordinal), Settings(request.Tools), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
         write.EnsureSuccess("Gemini CLI の設定を置く");
-        return Arguments(container, request.Model, request.Tools.Count > 0, execUser);
+        return Command(request.Model, request.Tools.Count > 0, execUser);
     }
 
     /// <inheritdoc />
@@ -103,14 +105,10 @@ public sealed class GeminiCliLauncher : SandboxAgentLauncher
     /// <inheritdoc />
     protected override AgentRunResult Parse(string standardOutput, double seconds, string transcriptPath) => ParseOutput(standardOutput, seconds, transcriptPath);
 
-    /// <summary>起動のコマンドライン（docker exec から）。依頼は標準入力で渡し、-p の文はその後ろに付く。</summary>
-    public static IReadOnlyList<string> Arguments(string container, string? model, bool tools, string? execUser = null)
+    /// <summary>起動のコマンド（サンドボックスで動かす）。依頼は標準入力で渡し、-p の文はその後ろに付く。</summary>
+    public static SandboxCommand Command(string? model, bool tools, string? execUser = null)
     {
-        var args = new List<string> { "exec", "-i" };
-        args.AddRange(ExecUserArguments(execUser));
-        args.AddRange(["-e", "GEMINI_API_KEY", "-e", "GEMINI_CLI_HOME=" + Home, "-e", "GEMINI_CLI_TRUST_WORKSPACE=true"]);
-        args.AddRange(ProxyEnvironment);
-        args.AddRange(["-w", "/workspace", container, "gemini", "--output-format", "json"]);
+        var args = new List<string> { "gemini", "--output-format", "json" };
         if (tools)
         {
             // 道具の呼び出しを確認なしで通す（使える道具は settings.json で絞ってある）
@@ -123,7 +121,7 @@ public sealed class GeminiCliLauncher : SandboxAgentLauncher
         }
 
         args.AddRange(["--prompt", PromptSuffix]);
-        return args;
+        return new SandboxCommand(execUser, ["GEMINI_API_KEY", "GEMINI_CLI_HOME=" + Home, "GEMINI_CLI_TRUST_WORKSPACE=true"], SandboxCommand.Workspace, args, Egress: true, Input: true);
     }
 
     /// <summary>-o json の出力（response、stats、error）を読む。</summary>

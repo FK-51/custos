@@ -263,14 +263,17 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
 
     public Task<string> AppLogsAsync(CancellationToken cancellationToken) => _adapter.Lab.AppLogsAsync(null, cancellationToken);
 
-    public IReadOnlyList<string> Facts(long since, bool check)
+    public IReadOnlyList<string> Facts(long since, bool check, string? session = null)
     {
-        var driver = _adapter.CurrentDriver ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
+        var driver = session != null
+            ? ((IPlatform)_adapter).DriverFor(session)
+            : _adapter.CurrentDriver ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
         var facts = driver.Facts(since);
         var lines = facts.Select(FactLog.Serialize).ToList();
         if (check)
         {
-            var result = FactsComparison.Compare(_adapter.Lab.Records.Read(), driver.Facts(0));
+            var legacy = session != null ? new Custos.Web.Records.RecordStore(Path.Combine(_adapter.Workspace.RecordsDir, session)).Read() : _adapter.Lab.Records.Read();
+            var result = FactsComparison.Compare(legacy, driver.Facts(0));
             lines.Add($"# いままでの記録 {result.Legacy} 行、事実 {result.Facts} 件：{(result.Same ? "1対1で一致" : $"不一致（事実にない行 {result.Missing.Count}、記録にない事実 {result.Extra.Count}）")}");
             lines.AddRange(result.Missing.Take(20).Select(k => "# 事実にない行：" + k));
             lines.AddRange(result.Extra.Take(20).Select(k => "# 記録にない事実：" + k));

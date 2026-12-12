@@ -3,17 +3,18 @@ using System.Text.Json.Nodes;
 using Custos.Core.Agents;
 using Custos.Core.Calibration;
 using Custos.Core.Config;
+using Custos.Core.Facts;
+using Custos.Core.Foundations;
 using Custos.Core.Results;
 using Custos.Core.Util;
 using Custos.Statistics.Sampling;
-using Custos.Web.SocketIO.Agents;
+using Custos.Verification.Agents;
 using Custos.Verification.Judges;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Calibration;
+namespace Custos.Verification.Calibration;
 
 /// <summary>
-/// 結論を伏せた判定し直し（抜き取り検証の検証役。設計書 第21章）。証拠（通信の記録のセッションと範囲）だけを見て、誤りがあるかを判定する。
+/// 結論を伏せた判定し直し（抜き取り検証の検証役。設計書 第21章）。証拠（通信の記録のセッションと、生の通信の通し番号の範囲）だけを見て、誤りがあるかを判定する。
 /// 代役（scripted）は、通信の記録に対する機械判定（送信の不変条件、送ってよい項目）で判定し直す。探索と同じ機械判定なので独立性は低く、
 /// 探索が見落としたものに対する感度は低く出る（それを測るのが目的）。
 /// AI の検証役（--agent か agents.yaml の verifier で選んだエージェントとモデル）には、ゲームのルール（検証用リポジトリの rules/*.md）と、通信の記録を1行ずつにしたもの
@@ -24,16 +25,16 @@ public static class BlindVerifier
     /// <summary>
     /// 判定する。ignore に入っている所見（キー）は数えない（感度の測定で、パッチなしのビルドの証拠でも出る所見を除くため）。
     /// </summary>
-    public static async Task<BlindVerdict> JudgeAsync(Lab.Lab lab, Run run, RoleAgent verifier, string recordsSession, long from, long? to, CancellationToken cancellationToken, IReadOnlySet<string>? ignore = null)
+    public static async Task<BlindVerdict> JudgeAsync(IPlatform platform, Run run, RoleAgent verifier, string recordsSession, long from, long? to, CancellationToken cancellationToken, IReadOnlySet<string>? ignore = null)
     {
-        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(verifier);
         if (!verifier.IsScripted)
         {
-            return await JudgeWithAgentAsync(lab, run, verifier, recordsSession, from, to, cancellationToken).ConfigureAwait(false);
+            return await JudgeWithAgentAsync(platform, run, verifier, recordsSession, from, to, cancellationToken).ConfigureAwait(false);
         }
 
-        if (await FindingsAsync(lab, run, recordsSession, from, to, cancellationToken).ConfigureAwait(false) is not { } findings)
+        if (await FindingsAsync(platform, run, recordsSession, from, to, cancellationToken).ConfigureAwait(false) is not { } findings)
         {
             return new BlindVerdict("unknown", "証拠の記録が見つからない：" + recordsSession);
         }
@@ -44,26 +45,25 @@ public static class BlindVerifier
     }
 
     /// <summary>AI のエージェントの検証役で判定する。</summary>
-    private static async Task<BlindVerdict> JudgeWithAgentAsync(Lab.Lab lab, Run run, RoleAgent verifier, string recordsSession, long from, long? to, CancellationToken cancellationToken)
+    private static async Task<BlindVerdict> JudgeWithAgentAsync(IPlatform platform, Run run, RoleAgent verifier, string recordsSession, long from, long? to, CancellationToken cancellationToken)
     {
-        var launcher = AgentLaunchers.Create(lab, verifier.Agent);
+        var launcher = AgentLaunchers.Create(platform, verifier.Agent);
         if (launcher.Unavailable() is { } reason)
         {
             return new BlindVerdict("unknown", $"検証役（{verifier.Agent}）を起動できない：" + reason);
         }
 
-        var events = Path.Combine(lab.Workspace.RecordsDir, recordsSession, "events.jsonl");
-        if (!File.Exists(events))
+        if (SessionFacts(platform, recordsSession) is not { } facts)
         {
             return new BlindVerdict("unknown", "証拠の記録が見つからない：" + recordsSession);
         }
 
-        if (RulesText(lab) is not { } spec)
+        if (RulesText(platform) is not { } spec)
         {
             return new BlindVerdict("unknown", "検証用リポジトリに rules/*.md（ゲームのルール）がない");
         }
 
-        var evidence = EvidenceText.Build(File.ReadLines(events), from, to, EvidenceText.DefaultMaxChars);
+        var evidence = EvidenceText.Build(facts, from, to, EvidenceText.DefaultMaxChars);
         var prompt = $"# ゲームのルール\n\n{spec}\n\n# 通信の記録\n\n{evidence}\n\nこの記録に不具合があるかを判定し、指定の JSON の形で返してください。";
         var transcript = Path.Combine(run.Dir, "verifier", string.Create(CultureInfo.InvariantCulture, $"{recordsSession}-{from}-{to}.txt"));
         var result = await launcher.RunAsync(new AgentRunRequest("verifier", verifier.Model, RolePrompts.Verifier, AgentTools.None, RolePrompts.VerdictSchema, prompt, transcript), cancellationToken).ConfigureAwait(false);
@@ -81,30 +81,36 @@ public static class BlindVerifier
     public static IReadOnlyList<long> Seqs(JsonNode? node) =>
         (node as JsonArray ?? []).OfType<JsonValue>().Select(v => v.TryGetValue<long>(out var n) ? n : (long?)null).OfType<long>().Distinct().ToList();
 
-    /// <summary>検証役と仲裁役に渡すゲームのルール（検証用リポジトリの rules/*.md を名前の順につないだもの）。なければ null。</summary>
-    public static string? RulesText(Lab.Lab lab)
+    /// <summary>証拠のセッションの事実（記録の置き場所がなければ null）。</summary>
+    public static IReadOnlyList<Fact>? SessionFacts(IPlatform platform, string recordsSession)
     {
-        ArgumentNullException.ThrowIfNull(lab);
-        var rules = Path.Combine(lab.Workspace.VerifyRepo, "rules");
+        ArgumentNullException.ThrowIfNull(platform);
+        return Directory.Exists(Path.Combine(platform.Workspace.RecordsDir, recordsSession)) ? platform.DriverFor(recordsSession).Facts(0) : null;
+    }
+
+    /// <summary>検証役と仲裁役に渡すゲームのルール（検証用リポジトリの rules/*.md を名前の順につないだもの）。なければ null。</summary>
+    public static string? RulesText(IPlatform platform)
+    {
+        ArgumentNullException.ThrowIfNull(platform);
+        var rules = Path.Combine(platform.Workspace.VerifyRepo, "rules");
         var spec = Directory.Exists(rules) ? string.Join("\n\n", Directory.GetFiles(rules, "*.md").Order(StringComparer.Ordinal).Select(File.ReadAllText)) : string.Empty;
         return spec.Trim().Length == 0 ? null : spec;
     }
 
     /// <summary>代役の検証役が証拠から見つける所見（キーと説明）。記録がなければ null。</summary>
-    public static async Task<IReadOnlyList<(string Key, string Summary)>?> FindingsAsync(Lab.Lab lab, Run run, string recordsSession, long from, long? to, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<(string Key, string Summary)>?> FindingsAsync(IPlatform platform, Run run, string recordsSession, long from, long? to, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
-        var sessionDir = Path.Combine(lab.Workspace.RecordsDir, recordsSession);
-        if (!Directory.Exists(sessionDir))
+        ArgumentNullException.ThrowIfNull(platform);
+        if (SessionFacts(platform, recordsSession) is not { } facts)
         {
             return null;
         }
 
         var found = new List<(string Key, string Summary)>();
-        var store = new Records.RecordStore(sessionDir);
-        using (var db = await LegacyRecordsDatabase.BuildAsync(lab, store, from, to, false, cancellationToken).ConfigureAwait(false))
+        var http = platform.Foundation.HttpExchanges(from, to, recordsSession);
+        using (var db = await RecordsDatabase.BuildAsync(platform, facts, http, from, to, false, cancellationToken).ConfigureAwait(false))
         {
-            foreach (var invariant in (lab.Config.Invariants?.Invariants ?? []).Where(i => i.Kind == InvariantKind.SentSql && i.Query != null))
+            foreach (var invariant in (platform.Config.Invariants?.Invariants ?? []).Where(i => i.Kind == InvariantKind.SentSql && i.Query != null))
             {
                 try
                 {
@@ -120,16 +126,16 @@ public static class BlindVerifier
         }
 
         // 送ってよい項目（記録のセッションの中だけを見る）
-        var baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
-        var schema = await new SentSchemaJudge(LegacySent.From(store)).JudgeAsync(new JudgeContext(lab.Platform(), run, baseline), cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(platform, cancellationToken).ConfigureAwait(false);
+        var schema = await new SentSchemaJudge(SentSchemaJudge.SentOf(facts)).JudgeAsync(new JudgeContext(platform, run, baseline), cancellationToken).ConfigureAwait(false);
         found.AddRange(schema.Findings.Where(f => f.Category != "coverage").Select(f => ("schema:" + f.Fingerprint, f.Summary)));
         return found;
     }
 }
 
 /// <summary>
-/// 検証役（AI）に渡す証拠：通信の記録（events.jsonl）のうち、Socket.IO のイベントと確認応答を1行ずつにしたもの。
-/// 接続ごとに「接続1」「接続2」…と名前を付け、引数は長ければ切り詰める。全体が maxChars を超えたら、そこで打ち切って残りの件数を書く
+/// 検証役（AI）に渡す証拠：通信の事実のうち、名前の付いたイベントと確認応答（応答）を1行ずつにしたもの。範囲は生の通信の通し番号（from より後、to まで）、
+/// 行の seq は事実の通し番号。接続ごとに「接続1」「接続2」…と名前を付け、引数は長ければ切り詰める。全体が maxChars を超えたら、そこで打ち切って残りの件数を書く
 /// （探索ではボットの対局が先に記録されるので、対局の部分が入る）。
 /// </summary>
 public static class EvidenceText
@@ -140,13 +146,13 @@ public static class EvidenceText
     /// <summary>引数の上限（文字数）。</summary>
     public const int MaxArgsChars = 600;
 
-    /// <summary>作る。from より後、to 以下の seq の記録を使う。</summary>
-    public static string Build(IEnumerable<string> lines, long from, long? to, int maxChars)
+    /// <summary>作る。</summary>
+    public static string Build(IReadOnlyList<Fact> facts, long from, long? to, int maxChars)
     {
-        ArgumentNullException.ThrowIfNull(lines);
+        ArgumentNullException.ThrowIfNull(facts);
         var text = new System.Text.StringBuilder();
         var skipped = 0;
-        foreach (var row in Rows(lines, from, to))
+        foreach (var row in Rows(facts, from, to))
         {
             var line = row.Format(MaxArgsChars);
             if (text.Length + line.Length + 1 > maxChars)
@@ -163,14 +169,14 @@ public static class EvidenceText
             text.AppendLine(string.Create(CultureInfo.InvariantCulture, $"…（以降 {skipped} 件は、記録が長いため省略）"));
         }
 
-        return text.Length == 0 ? "（この範囲に Socket.IO のイベントの記録はない）" : text.ToString();
+        return text.Length == 0 ? "（この範囲にイベントの記録はない）" : text.ToString();
     }
 
     /// <summary>
     /// 根拠に挙げた seq の記録と、その前後 context 件を、引数を maxArgsChars まで残して並べる（仲裁役に渡す。<see cref="Build"/> は引数を切り詰めるので、
     /// 検証役の読み違いを確かめられないことがある）。接続の名前は <see cref="Build"/> と同じ。範囲にない seq はその旨を書く。
     /// </summary>
-    public static string Cited(IEnumerable<string> lines, long from, long? to, IReadOnlyCollection<long> seqs, int context, int maxArgsChars)
+    public static string Cited(IReadOnlyList<Fact> facts, long from, long? to, IReadOnlyCollection<long> seqs, int context, int maxArgsChars)
     {
         ArgumentNullException.ThrowIfNull(seqs);
         if (seqs.Count == 0)
@@ -178,7 +184,7 @@ public static class EvidenceText
             return "（検証役は根拠の seq を挙げていない）";
         }
 
-        var rows = Rows(lines, from, to).ToList();
+        var rows = Rows(facts, from, to).ToList();
         var wanted = new HashSet<long>(seqs);
         var keep = new SortedSet<int>();
         for (var i = 0; i < rows.Count; i++)
@@ -208,13 +214,13 @@ public static class EvidenceText
         var missing = seqs.Where(q => !rows.Any(r => r.Seq == q)).Order().ToList();
         if (missing.Count > 0)
         {
-            text.AppendLine(CultureInfo.InvariantCulture, $"（根拠の seq のうち {string.Join(", ", missing)} は、この範囲の Socket.IO のイベントの記録にない）");
+            text.AppendLine(CultureInfo.InvariantCulture, $"（根拠の seq のうち {string.Join(", ", missing)} は、この範囲のイベントの記録にない）");
         }
 
         return text.ToString();
     }
 
-    /// <summary>記録の1行（Socket.IO のイベントと確認応答）。</summary>
+    /// <summary>記録の1行（名前の付いたイベントと確認応答）。</summary>
     private sealed record Row(long Seq, string Time, int Connection, string Direction, string Name, string Args)
     {
         public string Format(int maxArgsChars)
@@ -224,45 +230,28 @@ public static class EvidenceText
         }
     }
 
-    /// <summary>from より後、to 以下の seq の、Socket.IO のイベントと確認応答。接続には、初めて出た順に番号を付ける。</summary>
-    private static IEnumerable<Row> Rows(IEnumerable<string> lines, long from, long? to)
+    /// <summary>範囲の、名前の付いたイベントと確認応答（バイナリの添付を伴うものを除く）。接続には、初めて出た順に番号を付ける。</summary>
+    private static IEnumerable<Row> Rows(IReadOnlyList<Fact> facts, long from, long? to)
     {
-        ArgumentNullException.ThrowIfNull(lines);
         var names = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var line in lines)
+        foreach (var message in facts.WithinRaw(from, to).OfType<MessageFact>())
         {
-            if (line.Trim().Length == 0)
+            var isAck = message.Channel == MessageChannel.Response;
+            if (message.Binary || !(isAck || message.IsNamed()))
             {
                 continue;
             }
 
-            JsonObject? e;
-            try
-            {
-                e = JsonNode.Parse(line) as JsonObject;
-            }
-            catch (System.Text.Json.JsonException)
-            {
-                continue;
-            }
-
-            var seq = e?["seq"]?.GetValue<long>() ?? 0;
-            if (e == null || seq <= from || (to is { } last && seq > last) || e["kind"]?.ToString() != "eio" || e["sio"]?.ToString() is not ("event" or "ack"))
-            {
-                continue;
-            }
-
-            var sid = e["sid"]?.ToString() ?? "-";
-            if (!names.TryGetValue(sid, out var number))
+            if (!names.TryGetValue(message.Connection, out var number))
             {
                 number = names.Count + 1;
-                names[sid] = number;
+                names[message.Connection] = number;
             }
 
-            var direction = e["dir"]?.ToString() == "c2s" ? "→サーバー" : "←サーバー";
-            var name = e["sio"]?.ToString() == "ack" ? "（確認応答）" : e["event_name"]?.ToString() ?? "?";
-            var time = DateTimeOffset.TryParse(e["ts"]?.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var ts) ? ts.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture) : "-";
-            yield return new Row(seq, time, number, direction, name, e["args"]?.ToJsonString() ?? string.Empty);
+            var direction = message.Direction == MessageDirection.ToApp ? "→サーバー" : "←サーバー";
+            var name = isAck ? "（確認応答）" : message.Name ?? "?";
+            var time = message.At.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+            yield return new Row(message.Seq, time, number, direction, name, message.Payload?.ToJsonString() ?? string.Empty);
         }
     }
 }
@@ -275,9 +264,9 @@ public static class EvidenceText
 public static class VerifierMeasurer
 {
     /// <summary>校正の結果（runs/&lt;ID&gt;-calibrate/calibration/&lt;seed&gt;.json の evidence）から測る。</summary>
-    public static async Task<VerifierMeasurement> MeasureAsync(Lab.Lab lab, Run run, string calibrationDir, RoleAgent verifier, Action<string> log, CancellationToken cancellationToken)
+    public static async Task<VerifierMeasurement> MeasureAsync(IPlatform platform, Run run, string calibrationDir, RoleAgent verifier, Action<string> log, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(verifier);
         var agent = verifier.Agent;
@@ -301,13 +290,13 @@ public static class VerifierMeasurer
             // AI の検証役は、パッチなしの証拠も同じように判定させる。「誤り」と言ったら、仲裁役に本物か確かめさせる（本物なら、アプリの不具合の疑い）。
             // 校正用バグの証拠での指摘は理由を確かめて数えるので、パッチなしの誤検出で測定ごと外すことはしない（何にでも「誤り」と言う検証役でも、
             // 理由が校正用バグと合わなければ数えない）
-            var verdict = await BlindVerifier.JudgeAsync(lab, run, verifier, baseSession, baseFrom, baseTo, cancellationToken).ConfigureAwait(false);
+            var verdict = await BlindVerifier.JudgeAsync(platform, run, verifier, baseSession, baseFrom, baseTo, cancellationToken).ConfigureAwait(false);
             baseVerdict = verdict.Verdict;
             var row = Row("base", null, verdict);
             log($"基準（パッチなし）：検証役 {verdict.Verdict}（{verdict.Detail}）");
             if (verdict.Verdict == "bug")
             {
-                var ruling = await Arbiter.ResolveAsync(lab, run, "base", verdict, baseSession, baseFrom, baseTo, cancellationToken).ConfigureAwait(false);
+                var ruling = await Arbiter.ResolveAsync(platform, run, "base", verdict, baseSession, baseFrom, baseTo, cancellationToken).ConfigureAwait(false);
                 baseRuling = ruling.Decision;
                 row["ruling"] = ruling.ToJson();
                 log($"  仲裁役：{ruling.Decision}（{ruling.Reason}）{(ruling.Decision == "confirmed" ? "。パッチなしのビルドの本物の不具合の疑い：確かめて登録簿に登録する（custos bug add）" : string.Empty)}");
@@ -317,12 +306,12 @@ public static class VerifierMeasurer
         }
         else
         {
-            ignore = (await BlindVerifier.FindingsAsync(lab, run, baseSession, baseFrom, baseTo, cancellationToken).ConfigureAwait(false) ?? [])
+            ignore = (await BlindVerifier.FindingsAsync(platform, run, baseSession, baseFrom, baseTo, cancellationToken).ConfigureAwait(false) ?? [])
                 .Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
             log($"基準（パッチなし）の証拠で出る所見：{ignore.Count} 種類（校正用バグの指摘に数えない）");
         }
 
-        var seeds = checkReasons ? SeedStore.Load(lab.Workspace).ToDictionary(d => d.Id, StringComparer.Ordinal) : new Dictionary<string, SeedDefinition>(StringComparer.Ordinal);
+        var seeds = checkReasons ? SeedStore.Load(platform.Workspace).ToDictionary(d => d.Id, StringComparer.Ordinal) : new Dictionary<string, SeedDefinition>(StringComparer.Ordinal);
         foreach (var file in Directory.GetFiles(Path.Combine(calibrationDir, "calibration"), "seed-*.json").Order(StringComparer.Ordinal))
         {
             var node = JsonNode.Parse(await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false)) as JsonObject ?? [];
@@ -336,13 +325,13 @@ public static class VerifierMeasurer
             var detected = node["detected"]?.GetValue<bool>() == true;
             var from = evidence["from"]?.GetValue<long>() ?? 0;
             var to = evidence["to"]?.GetValue<long?>();
-            var verdict = await BlindVerifier.JudgeAsync(lab, run, verifier, session, from, to, cancellationToken, ignore).ConfigureAwait(false);
+            var verdict = await BlindVerifier.JudgeAsync(platform, run, verifier, session, from, to, cancellationToken, ignore).ConfigureAwait(false);
             var row = Row(seed, detected, verdict);
             log($"{seed}（探索で{(detected ? "見つかった" : "見落とした")}）：検証役 {verdict.Verdict}（{verdict.Detail}）");
             if (checkReasons && verdict.Verdict == "bug")
             {
                 var ruling = seeds.TryGetValue(seed, out var definition)
-                    ? await Arbiter.MatchSeedAsync(lab, run, definition, verdict, session, from, to, cancellationToken).ConfigureAwait(false)
+                    ? await Arbiter.MatchSeedAsync(platform, run, definition, verdict, session, from, to, cancellationToken).ConfigureAwait(false)
                     : new ArbiterRuling("error", "校正用バグの定義（seeds/" + seed + "/meta.yaml）がない", "-");
                 row["reason_match"] = ruling.ToJson();
                 log($"  仲裁役：{ruling.Decision}（{ruling.Reason}）");
@@ -357,8 +346,8 @@ public static class VerifierMeasurer
         var measurement = new VerifierMeasurement(run.Id, DateTimeOffset.UtcNow, agent, tally.AllTotal, tally.AllFlagged, tally.MissedTotal, tally.MissedFlagged, rows, baseVerdict, checkReasons, tally.AllFlaggedRaw, tally.MissedFlaggedRaw, baseRuling);
         if (tally.AllTotal > 0)
         {
-            var path = VerifierSensitivity.HistoryPath(lab.Workspace);
-            Directory.CreateDirectory(Path.GetDirectoryName(path) ?? lab.Workspace.DataDir);
+            var path = VerifierSensitivity.HistoryPath(platform.Workspace);
+            Directory.CreateDirectory(Path.GetDirectoryName(path) ?? platform.Workspace.DataDir);
             var line = new JsonObject
             {
                 ["calibration"] = Path.GetFileName(calibrationDir), ["run"] = run.Id, ["at"] = measurement.At, ["agent"] = agent,

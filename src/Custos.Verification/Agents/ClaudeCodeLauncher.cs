@@ -1,9 +1,10 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Agents;
+using Custos.Core.Foundations;
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Agents;
+namespace Custos.Verification.Agents;
 
 /// <summary>Claude Code の認証の方法。</summary>
 public enum ClaudeAuth
@@ -36,8 +37,8 @@ public sealed class ClaudeCodeLauncher : SandboxAgentLauncher
     private static readonly TimeSpan RefreshMargin = TimeSpan.FromMinutes(30);
 
     /// <summary>作る。</summary>
-    public ClaudeCodeLauncher(Lab.Lab lab)
-        : base(lab)
+    public ClaudeCodeLauncher(IPlatform platform)
+        : base(platform)
     {
     }
 
@@ -80,17 +81,21 @@ public sealed class ClaudeCodeLauncher : SandboxAgentLauncher
         : null;
 
     /// <inheritdoc />
-    protected override async Task<IReadOnlyList<string>> PrepareAsync(AgentRunRequest request, string container, string? execUser, Dictionary<string, string?> environment, CancellationToken cancellationToken)
+    protected override async Task<SandboxCommand> PrepareAsync(AgentRunRequest request, string? execUser, Dictionary<string, string?> secrets, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(secrets);
         var auth = Auth;
         if (auth == ClaudeAuth.OAuth)
         {
-            environment["CLAUDE_CODE_OAUTH_TOKEN"] = await OAuthTokenAsync(cancellationToken).ConfigureAwait(false);
+            secrets["CLAUDE_CODE_OAUTH_TOKEN"] = await OAuthTokenAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            secrets["ANTHROPIC_API_KEY"] = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY");
         }
 
-        return Arguments(container, auth, request.Model, request.SystemPrompt, ToolNames(request.Tools), Lab.Config.Agents?.MaxBudgetUsdPerRun, request.JsonSchema, execUser);
+        return Command(auth, request.Model, request.SystemPrompt, ToolNames(request.Tools), Platform.Config.Agents?.MaxBudgetUsdPerRun, request.JsonSchema, execUser);
     }
 
     /// <inheritdoc />
@@ -188,16 +193,13 @@ public sealed class ClaudeCodeLauncher : SandboxAgentLauncher
             : throw new CustosException($"Claude のログインのトークンを更新できません（{path}）。ホストで claude を起動してログインし直してください");
     }
 
-    /// <summary>起動のコマンドライン（記録と確認のために、文字列としても返す）。指示（プロンプト）は含めず、標準入力で渡す。</summary>
-    /// <param name="execUser">コンテナの中で動かす利用者（SandboxUserAsync）。null ならイメージの既定（node）。</param>
-    public static IReadOnlyList<string> Arguments(string container, ClaudeAuth auth, string? model, string systemPrompt, IReadOnlyList<string> tools, double? maxBudgetUsd, string? jsonSchema, string? execUser = null)
+    /// <summary>起動のコマンド（サンドボックスで動かす）。指示（プロンプト）は含めず、標準入力で渡す。</summary>
+    /// <param name="execUser">サンドボックスの中で動かす利用者（<see cref="IAgentSandbox.UserAsync"/>）。null ならサンドボックスの既定。</param>
+    public static SandboxCommand Command(ClaudeAuth auth, string? model, string systemPrompt, IReadOnlyList<string> tools, double? maxBudgetUsd, string? jsonSchema, string? execUser = null)
     {
         ArgumentNullException.ThrowIfNull(tools);
-        var args = new List<string> { "exec", "-i" };
-        args.AddRange(ExecUserArguments(execUser));
-        args.AddRange(["-e", auth == ClaudeAuth.OAuth ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY"]);
-        args.AddRange(ProxyEnvironment);
-        args.AddRange(["-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-w", "/workspace", container, "claude", "-p"]);
+        var environment = new List<string> { auth == ClaudeAuth.OAuth ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1" };
+        var args = new List<string> { "claude", "-p" };
         args.AddRange(auth == ClaudeAuth.OAuth ? ["--setting-sources", "user"] : ["--bare"]);
         args.AddRange(["--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "bypassPermissions", "--append-system-prompt", systemPrompt]);
 
@@ -228,6 +230,6 @@ public sealed class ClaudeCodeLauncher : SandboxAgentLauncher
             args.Add(jsonSchema);
         }
 
-        return args;
+        return new SandboxCommand(execUser, environment, SandboxCommand.Workspace, args, Egress: true, Input: true);
     }
 }

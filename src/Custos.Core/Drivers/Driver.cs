@@ -91,7 +91,8 @@ public sealed record DriverDeclaration(
     string Version,
     int ProtocolVersion,
     IReadOnlyList<DriverCapability> Capabilities,
-    DriverDeployment Deployment)
+    DriverDeployment Deployment,
+    DriverAgentHints? AgentHints = null)
 {
     /// <summary>この契約の版。</summary>
     public const int CurrentProtocolVersion = 1;
@@ -171,6 +172,12 @@ public sealed record DriverDeployment(
     string? InAppPart,
     IReadOnlyList<string> ProtocolPaths,
     IReadOnlyList<string> BlockedPaths);
+
+/// <summary>
+/// AI の役（探索役、攻撃役）の指示に入れる、プロトコルの使い方の断片。ClientUsage はアプリと話すスクリプトの書き方（1文）、
+/// ConnectionId はアプリが接続に付ける識別子の呼び名（レポートの users に書かせる値。Socket.IO なら socket.id）。
+/// </summary>
+public sealed record DriverAgentHints(string ClientUsage, string ConnectionId);
 
 /// <summary>利用者（役）。Name は利用者の名前（シナリオの user）、Via はどの部品から話すか（honest：正直な利用者、attacker：攻撃者）。</summary>
 public sealed record DriverUser(string Name, string Via = DriverUser.Honest)

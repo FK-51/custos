@@ -10,7 +10,8 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Statistics.Performance;
-using Custos.Web.SocketIO.Agents;
+using Custos.Verification.Agents;
+using Custos.Verification.Calibration;
 using Custos.Web.SocketIO.Calibration;
 using Custos.Verification.Determinism;
 using Custos.Verification.Judges;
@@ -119,16 +120,16 @@ internal sealed class WebAgentRoles : IAgentRoles
         _adapter = adapter;
     }
 
-    public string? AgentUnavailable(string agent) => AgentLaunchers.Create(_adapter.Lab, agent).Unavailable();
+    public string? AgentUnavailable(string agent) => AgentLaunchers.Create(_adapter, agent).Unavailable();
 
     public IExplorer CreateExplorer(Run run, RoleAgent explorer)
     {
         ArgumentNullException.ThrowIfNull(explorer);
-        return explorer.IsScripted ? new ScriptedExplorer(_adapter.Lab, run, _adapter.Log) : new AgentExplorer(_adapter.Lab, run, explorer);
+        return explorer.IsScripted ? new ScriptedExplorer(_adapter, run, _adapter.Log) : new AgentExplorer(_adapter, run, explorer);
     }
 
     public IReportChecker CreateReportChecker(LedgerDefinition definition, IReadOnlyList<LedgerEntry> ledger) =>
-        new ReportChecker(_adapter.Lab, definition, ledger);
+        new ReportChecker(_adapter, definition, ledger);
 
     public Task<IReadOnlyList<LoopIteration>> LoopAsync(
         Run run,
@@ -139,15 +140,15 @@ internal sealed class WebAgentRoles : IAgentRoles
         Func<string, string, CancellationToken, Task<string?>> commit,
         Func<IEnumerable<Finding>, string, IReadOnlyList<(string Fingerprint, string BugId, bool Created)>> registerFindings,
         CancellationToken cancellationToken) =>
-        new LoopRunner(_adapter.Lab, run, _adapter.Log).RunAsync(iterations, targets, explorer, fixer, commit, registerFindings, cancellationToken);
+        new LoopRunner(_adapter, run, _adapter.Log).RunAsync(iterations, targets, explorer, fixer, commit, registerFindings, cancellationToken);
 
     public Task<(bool Changed, string Detail)> ProposeFixAsync(Run run, RoleAgent fixer, string bugId, string reproduction, CancellationToken cancellationToken) =>
-        new Fixer(_adapter.Lab, run, fixer, _adapter.Log).ProposeAsync(bugId, reproduction, cancellationToken);
+        new Fixer(_adapter, run, fixer, _adapter.Log).ProposeAsync(bugId, reproduction, cancellationToken);
 
-    public Task ResetFixWorkspaceAsync(CancellationToken cancellationToken) => Fixer.ResetWorkspaceAsync(_adapter.Lab, cancellationToken);
+    public Task ResetFixWorkspaceAsync(CancellationToken cancellationToken) => Fixer.ResetWorkspaceAsync(_adapter, cancellationToken);
 
     public Task<(JsonObject Summary, IReadOnlyList<Finding> Findings)> HiddenAsync(Run run, int visibleRuns, CancellationToken cancellationToken) =>
-        new HiddenRunner(_adapter.Lab, run, _adapter.Log).RunAsync(visibleRuns, cancellationToken);
+        new HiddenRunner(_adapter, run, _adapter.Log).RunAsync(visibleRuns, cancellationToken);
 }
 
 /// <summary>段階4の校正（校正用のビルドを作って回す。検証役と仲裁役は通信の記録を証拠にする）。</summary>
@@ -187,18 +188,18 @@ internal sealed class WebCalibration : ICalibration
     }
 
     public Task<VerifierMeasurement> MeasureVerifierAsync(Run run, string calibrationDir, RoleAgent verifier, CancellationToken cancellationToken) =>
-        VerifierMeasurer.MeasureAsync(_adapter.Lab, run, calibrationDir, verifier, _adapter.Log, cancellationToken);
+        VerifierMeasurer.MeasureAsync(_adapter, run, calibrationDir, verifier, _adapter.Log, cancellationToken);
 
     public Task<BlindVerdict> BlindJudgeAsync(Run run, RoleAgent verifier, TrialReport report, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(report);
-        return BlindVerifier.JudgeAsync(_adapter.Lab, run, verifier, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
+        return BlindVerifier.JudgeAsync(_adapter, run, verifier, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
     }
 
     public Task<ArbiterRuling> ArbitrateAsync(Run run, string target, BlindVerdict claim, TrialReport report, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(report);
-        return Arbiter.ResolveAsync(_adapter.Lab, run, target, claim, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
+        return Arbiter.ResolveAsync(_adapter, run, target, claim, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
     }
 }
 
