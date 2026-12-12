@@ -14,6 +14,7 @@ public static class CommandTable
     [
         // 段階0：土台
         new("config check", "config check", "設定ファイルの書式と参照を検査する（A-2、A-4）", LabCommands.ConfigCheckAsync),
+        new("config show", "config show --effective [--file <名前>]", "実際に使われる設定を、値ごとの出どころ（既定値か、どのファイルか）と一緒に表示する", LabCommands.ConfigShowAsync),
         new("up", "up [--build production|test] [--profile <名前>] [--break <壊し方>]... [--egress]", "検証環境を起動する", LabCommands.UpAsync),
         new("down", "down", "検証環境を片付ける", LabCommands.DownAsync),
         new("status", "status", "検証環境の状態を表示する", LabCommands.StatusAsync),
@@ -72,9 +73,20 @@ public static class CommandTable
         new("release", "release", "リリース判定", CalibrationCommands.ReleaseAsync),
 
         // 段階6：広げる
+        new("observe", "observe --driver human|clicker|ai [--minutes N] [--seed N] [--steps N]", "アプリを動かして通信を記録する（観測。設計書 第24.10節）", OnboardingCommands.ObserveAsync),
+        new("draft", "draft [--sessions <観測のID,...>]", "観測の記録と DB のスキーマから、下書きを drafts/ に作る", OnboardingCommands.DraftAsync),
+        new("draft list", "draft list [--pending] [--direction loosen|tighten|neutral]", "下書きの項目の一覧", OnboardingCommands.DraftListAsync),
+        new("draft show", "draft show <ID>", "下書きの項目と、その証拠（秘密の値は伏せる）", OnboardingCommands.DraftShowAsync),
+        new("draft accept", "draft accept <ID>...|all [--reason <理由>]", "下書きを config/ と scenarios/ に書き足す（人間が実行する。緩める項目は理由が要る。コミットはしない）", OnboardingCommands.DraftAcceptAsync),
+        new("draft reject", "draft reject <ID>... --reason <理由>", "下書きを採らない", OnboardingCommands.DraftRejectAsync),
+        new("config diff", "config diff [--base <ref>]", "設定の意味の差分を、緩める・厳しくする・変えないに分けて表示する（緩める差分に承認の記録がなければ警告）", OnboardingCommands.ConfigDiffAsync),
+        new("next", "next [--top N]", "次に書くと効果の大きい宣言（設計書 第24.11節）", OnboardingCommands.NextAsync),
+        new("config-author plumbing", "config-author plumbing [--agent <エージェント>]", "設定作成役：適合テストの失敗とアプリのコードから、environment.yaml の直し方を出させ、試して通ったものを下書きにする", ConfigAuthorCommands.PlumbingAsync),
+        new("config-author spec", "config-author spec --rules <ルールの説明のファイル,...> [--agent <エージェント>]", "設定作成役：ルールの説明と観測の要約から、仕様の層（可視性、局面、不変条件）の下書きを作らせる", ConfigAuthorCommands.SpecAsync),
+        new("init", "init --app <app-repo> <verify-dir> [--data-dir <dir>] [--no-ai] [--no-up] [--keep-up]", "アプリのリポジトリから配管を検出して最小の検証用リポジトリを作り、段階0の適合テストに通るまで値を試す（設計書 第24.9節）", InitCommands.InitAsync),
         new("template init", "template init <dir> [--template web-socketio]", "ひな形から検証用リポジトリを作る", TemplateCommands.InitAsync),
         new("instructions init", "instructions init [--repo <dir>] [--files CLAUDE.md,AGENTS.md,GEMINI.md]", "開発エージェント向けの指示のファイル（CLAUDE.md など）に、custos の AI 向けの指示書を参照する節を書く", InstructionsCommands.InitAsync),
-        new("selftest", "selftest [--data-dir-selftest <dir>] [--keep]", "参照アプリ（既知のバグ入り）で、フレームワーク自体の回帰テストをする", SelftestCommands.RunAsync),
+        new("selftest", "selftest [--data-dir-selftest <dir>] [--keep] [--onboarding [--no-baseline] [--seed N]]", "参照アプリ（既知のバグ入り）で、フレームワーク自体の回帰テストをする。--onboarding は、手書きの設定なしで init、observe、draft を通す確認（設計書 第27.7節）", SelftestCommands.RunAsync),
         new("reference check", "reference check [--game <ID>]", "参照モデルとの食い違いを調べる（手のログを参照モデルで再生する）", ReferenceCommands.CheckAsync),
 
         // 段階5：性能

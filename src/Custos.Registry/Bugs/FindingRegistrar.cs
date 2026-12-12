@@ -5,6 +5,7 @@ namespace Custos.Registry.Bugs;
 /// <summary>
 /// 機械判定で見つけたものを、バグの登録簿に入れる（設計書 第20.7節）。段階1の判定は確定なので、そのまま登録する。
 /// 同じ指紋のものは二重に登録しない（登録簿の link に指紋を残す）。
+/// 「宣言待ち」（宣言がないことだけが原因の指摘）は登録しない。登録簿は校正の物差しになるので、宣言の不足を不具合として混ぜない（第24.11節）。
 /// </summary>
 public static class FindingRegistrar
 {
@@ -23,7 +24,7 @@ public static class FindingRegistrar
         }
 
         var result = new List<(string, string, bool)>();
-        foreach (var (finding, count) in Findings.Group(findings.Where(f => f.Stage == 1 && f.Category != "coverage")))
+        foreach (var (finding, count) in Findings.Group(findings.Where(f => f.Stage == 1 && f.Category != "coverage" && !f.IsPendingDeclaration)))
         {
             if (known.TryGetValue(finding.Fingerprint, out var existing))
             {

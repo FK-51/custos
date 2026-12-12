@@ -28,6 +28,17 @@ public static class LabCommands
             CliContext.Out("警告：" + warning);
         }
 
+        // 「未確認」の値（custos init が書いた、確実でない値。設計書 第24.9節）
+        var unconfirmed = Custos.Core.Onboarding.InitWriter.Unconfirmed(result.Config?.Directory ?? context.Workspace.ConfigDir);
+        if (unconfirmed.Count > 0)
+        {
+            CliContext.Out($"未確認の値が {unconfirmed.Count} 個あります（確かめたら、コメントの「未確認」を消す）：");
+            foreach (var (file, line, text) in unconfirmed)
+            {
+                CliContext.Out($"  {file}:{line}: {text}");
+            }
+        }
+
         if (result.Ok && result.Config != null)
         {
             CliContext.Out($"設定は書式に合っています（{result.Config.FileHashes.Count} ファイル、ハッシュ {result.Config.Hash[..16]}）");
@@ -36,6 +47,46 @@ public static class LabCommands
 
         CliContext.Out($"設定に誤りがあります（書式 {result.FormatErrors.Count} 件、参照 {result.ReferenceErrors.Count} 件）");
         return Task.FromResult(1);
+    }
+
+    /// <summary>
+    /// custos config show --effective [--file &lt;名前&gt;]：実際に使われる設定を、値ごとの出どころ（既定値か、どのファイルか）と一緒に表示する（設計書 第24.12節）。
+    /// </summary>
+    public static Task<int> ConfigShowAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(args);
+        if (!args.Flag("effective"))
+        {
+            throw new CustosException("いまは --effective だけに対応しています（custos config show --effective [--file <名前>]）");
+        }
+
+        var config = context.Config;
+        var only = args.Get("file");
+        var shown = 0;
+        foreach (var file in config.Effective.Where(f => only == null || f.Name == only))
+        {
+            CliContext.Out(ConfigDefaults.Render(file));
+            shown++;
+        }
+
+        if (only != null && shown == 0)
+        {
+            var path = Path.Combine(config.Directory, only);
+            if (!File.Exists(path))
+            {
+                throw new CustosException($"{only} はありません（既定値を持つのは {string.Join("、", ConfigDefaults.ConfigFiles)}）");
+            }
+
+            CliContext.Out($"# {only}（ファイルのまま。既定値はない）");
+            CliContext.Out(File.ReadAllText(path));
+            return Task.FromResult(0);
+        }
+
+        CliContext.Out($"state.yaml：{config.StateOrigin switch { "file" => "検証用リポジトリのファイル", "generated" => "DB のスキーマから作ったもの（<data>/generated/state.yaml）", _ => "なし（custos up の後に DB のスキーマから作る）" }}");
+        CliContext.Out($"authority.yaml：{(config.AuthorityDeclared ? "検証用リポジトリのファイル" : "なし（宣言が空の権威マップ。すべて最も厳しい扱い）")}");
+        CliContext.Out($"設定のハッシュ：{config.Hash}（使った既定値を含む）");
+        return Task.FromResult(0);
     }
 
     /// <summary>custos up。</summary>

@@ -243,8 +243,17 @@ public enum Visibility
 /// <summary>検証の宣言。</summary>
 public sealed record ValidationSpec(ValidationKind Kind, IReadOnlyDictionary<string, double> Parameters);
 
-/// <summary>権威マップの1項目。Declared が false なら defaults から補ったもの。</summary>
-public sealed record AuthorityEntry(string Key, Authority Authority, ValidationSpec Validation, Scope Scope, Visibility? Visibility, bool Declared);
+/// <summary>
+/// 権威マップの1項目。Declared が false なら defaults から補ったもの。
+/// 可視範囲は、宣言がなければ「本人だけ」（Owner）とみなす（設計書 第18.1節「書き忘れは厳しい側に倒す」、第24.11節）。
+/// VisibilityDeclared は、可視範囲を人間が書いたか（その項目か、authority.yaml の defaults に visibility がある）。
+/// 書いていない可視範囲だけを根拠にした指摘は「宣言待ち」にする（設計書 第24.11節）。
+/// </summary>
+public sealed record AuthorityEntry(string Key, Authority Authority, ValidationSpec Validation, Scope Scope, Visibility? Visibility, bool Declared)
+{
+    /// <summary>可視範囲を人間が書いたか。</summary>
+    public bool VisibilityDeclared { get; init; }
+}
 
 /// <summary>データの所有者と、読み書きできる利用者の種類。</summary>
 public sealed record OwnershipEntry(string Entity, string OwnerKey, IReadOnlyList<string> Read, IReadOnlyList<string> Write);
@@ -268,6 +277,20 @@ public sealed record AuthorityConfig(
     IReadOnlyDictionary<string, PhaseEntry> Phases,
     IReadOnlyDictionary<string, SentSchema> Sent)
 {
+    /// <summary>宣言のない項目の扱い（最も厳しい側：サーバー権威、完全な検証、影響範囲は経済、本人だけが見てよい）。</summary>
+    public static readonly AuthorityEntry StrictDefaults =
+        new("*", Config.Authority.Server, new ValidationSpec(ValidationKind.Full, new Dictionary<string, double>()), Scope.Economy, Visibility.Owner, false);
+
+    /// <summary>authority.yaml がないときの、宣言が空の権威マップ（設計書 第24.11節）。</summary>
+    public static readonly AuthorityConfig Empty = new(
+        [],
+        StrictDefaults,
+        new Dictionary<string, AuthorityEntry>(StringComparer.Ordinal),
+        new Dictionary<string, OwnershipEntry>(StringComparer.Ordinal),
+        new Dictionary<string, InputEntry>(StringComparer.Ordinal),
+        new Dictionary<string, PhaseEntry>(StringComparer.Ordinal),
+        new Dictionary<string, SentSchema>(StringComparer.Ordinal));
+
     /// <summary>キーの権威を引く。宣言がなければ defaults（最も厳しい扱い）を返す。</summary>
     public AuthorityEntry Resolve(string key)
     {

@@ -290,7 +290,9 @@ public sealed class SecretLeakJudge : IJudge
                 if (!allowed)
                 {
                     leaks.Add(new JsonObject { ["key"] = key, ["entity"] = entity, ["recipient"] = recipient, ["seq"] = entry.Seq, ["event"] = entry.EventName ?? entry.Sio });
-                    findings.Add(Finding.Create(Name, "secret_to_other", Severity.Critical, 1, "hidden_info", $"本人にだけ送ってよい値 {key} が、別の利用者への通信（seq {entry.Seq}、{entry.EventName ?? entry.Sio}）に現れました", null, [], $"{key}:{entry.EventName}"));
+                    // 可視範囲を人間が書いていなければ（既定の「本人だけ」で検査した）、宣言待ち（第24.11節）
+                    var declared = context.Config.Authority.Resolve(key).VisibilityDeclared;
+                    findings.Add(Finding.Create(Name, "secret_to_other", Severity.Critical, 1, "hidden_info", $"本人にだけ送ってよい値 {key} が、別の利用者への通信（seq {entry.Seq}、{entry.EventName ?? entry.Sio}）に現れました{(declared ? string.Empty : "（可視範囲の宣言がないので、宣言待ち）")}", null, [], $"{key}:{entry.EventName}") with { PendingDeclaration = declared ? null : "visibility " + key });
                 }
             }
         }
@@ -449,7 +451,8 @@ public sealed class SentSchemaJudge : IJudge
 
         foreach (var name in unknownEvents)
         {
-            findings.Add(Finding.Create(Name, "unknown_event", Severity.Medium, 2, "hidden_info", $"送ってよい一覧にないイベントが送られています：{name}", null, [], "event:" + name));
+            // そのイベントの送ってよい路を、人間が書いていない（宣言待ち。第24.11節）
+            findings.Add(Finding.Create(Name, "unknown_event", Severity.Medium, 2, "hidden_info", $"送ってよい一覧にないイベントが送られています：{name}（送ってよい路の宣言がないので、宣言待ち）", null, [], "event:" + name) with { PendingDeclaration = "sent " + name });
         }
 
         foreach (var path in unknownPaths)

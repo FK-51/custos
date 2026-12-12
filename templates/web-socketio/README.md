@@ -17,4 +17,6 @@
 | environment/testbuild/ | テスト用APIの組み込み（activation.json の起動するプロセスの名前） |
 | ledger/definition.yaml | 台帳の対象（カード、イベント、画面）と状況の型の条件 |
 
+`sampling.yaml`、`performance.yaml`、`agents.yaml`、`rules/replay.yaml` は写さない。フレームワークが既定値を持ち、変えたいときだけ、変える項目だけを検証用リポジトリに書く（設計書 第24.12節。実際に使われる値は `custos config show --effective` で見られる）。再生の規則（`rules/replay.yaml` の `log_sql` と `apply`）と SLO（`performance.yaml` の `slo`）はアプリに依存するので、使うときに書く。
+
 検証設定はAIが下書きし、人間が承認する（第18.1節）。承認するまで、局面の検査や不変条件の結果は「宣言に対して」の結果である。

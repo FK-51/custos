@@ -303,8 +303,8 @@ public static partial class ConfigParsers
         CheckVersion(map);
         var actors = map.StrList("actors", required: true);
 
-        // 宣言のない状態キーは最も厳しい扱い（サーバー権威・完全な検証・影響範囲は経済）
-        var defaults = new AuthorityEntry("*", Authority.Server, new ValidationSpec(ValidationKind.Full, new Dictionary<string, double>()), Scope.Economy, null, false);
+        // 宣言のない状態キーは最も厳しい扱い（サーバー権威・完全な検証・影響範囲は経済・本人だけが見てよい）
+        var defaults = AuthorityConfig.StrictDefaults;
         if (map.Map("defaults") is { } defaultsMap)
         {
             defaults = ParseAuthorityEntry("*", defaultsMap, defaults) with { Declared = false };
@@ -511,7 +511,7 @@ public static partial class ConfigParsers
             "none" => Visibility.None,
             _ => defaults.Visibility,
         };
-        return new AuthorityEntry(key, authority, validation, scope, visibility, true);
+        return new AuthorityEntry(key, authority, validation, scope, visibility, true) { VisibilityDeclared = visibilityText != null || defaults.VisibilityDeclared };
     }
 
     private static ValidationKind? ToValidationKind(string? text) => text switch

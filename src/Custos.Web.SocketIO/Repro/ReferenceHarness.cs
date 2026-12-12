@@ -85,9 +85,8 @@ public sealed class ReferenceHarness
             return (new JsonObject { ["model"] = null }, [Finding.Create("reference", "no_model", Severity.Low, 2, "coverage", "参照モデル（reference-model/model.js）がないため、規則の食い違いは調べていません（未確認。段階A）", null, [], "no_model")]);
         }
 
-        var replay = Path.Combine(_lab.Workspace.VerifyRepo, "rules", "replay.yaml");
         var errors = new ConfigErrors();
-        var config = File.Exists(replay) ? Scenario.ToJson(YamlDocument.Parse(File.ReadAllText(replay), "replay.yaml", errors) ?? throw new CustosException("replay.yaml を読めません")) as JsonObject : null;
+        var config = Scenario.ToJson(YamlDocument.Wrap(ConfigDefaults.LoadReplayRules(_lab.Workspace.VerifyRepo).Root, "rules/replay.yaml", errors)) as JsonObject;
         var sql = config?["reference_sql"]?.ToString() ?? "SELECT gameSessionId, sequenceNumber, actionType, playerIndex, changesJson, stateSnapshotJson FROM GameLogAction ORDER BY gameSessionId, sequenceNumber";
         var rows = await _lab.QueryAsync(sql, cancellationToken).ConfigureAwait(false);
         var games = new Dictionary<string, JsonArray>(StringComparer.Ordinal);

@@ -526,6 +526,9 @@ public sealed class YMap
 /// <summary>YAML のファイルを読む。</summary>
 public static class YamlDocument
 {
+    /// <summary>読み終えたノードを、位置と経路を覚える包みにする（既定値と重ねた結果などを読むため）。</summary>
+    public static YNode Wrap(YamlNode node, string file, ConfigErrors errors) => new(node, file, string.Empty, errors);
+
     /// <summary>
     /// 文字列を読み、最上位のノードを返す。構文の誤りは errors に足し、null を返す。
     /// </summary>

@@ -45,7 +45,11 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
         Agents = new WebAgentRoles(this);
         Calibration = new WebCalibration(this);
         Performance = new WebPerformance(this);
+        Onboarding = new WebOnboarding(this);
     }
+
+    /// <inheritdoc />
+    public IOnboarding? Onboarding { get; }
 
     /// <inheritdoc />
     public string Name => AdapterName;

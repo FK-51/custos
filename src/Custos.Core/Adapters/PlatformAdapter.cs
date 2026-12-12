@@ -40,6 +40,45 @@ public interface IPlatformAdapter : IAsyncDisposable
 
     /// <summary>段階5の性能。対応しなければ null。</summary>
     IPerformance? Performance { get; }
+
+    /// <summary>最初の繋ぎ込みを軽くする部品（観測、DB のスキーマ、観測の記録。設計書 第24.9〜24.11節）。対応しなければ null。</summary>
+    IOnboarding? Onboarding => null;
+}
+
+/// <summary>
+/// 最初の繋ぎ込み（設計書 第24.10節、第24.11節）：アプリを動かして通信を記録し（観測）、下書きと宣言なしで回る検査の材料を渡す。
+/// </summary>
+public interface IOnboarding
+{
+    /// <summary>機械的に押す観測（clicker）。乱数の種から決まる順で、二人分の画面のボタンを押す。</summary>
+    Task<Onboarding.Observation> ObserveClickerAsync(long seed, TimeSpan duration, int maxSteps, CancellationToken cancellationToken);
+
+    /// <summary>人間が遊ぶ観測（human）。観測の間だけ、記録用のプロキシをホストの 127.0.0.1 に公開する。waitForEnd に公開した URL を渡す。</summary>
+    Task<Onboarding.Observation> ObserveHumanAsync(Func<Uri, CancellationToken, Task> waitForEnd, CancellationToken cancellationToken);
+
+    /// <summary>観測の要約（イベントの種類ごとの数、接続の数、対局の始まりと終わりの数の推定）。</summary>
+    string Summarize(Onboarding.Observation observation);
+
+    /// <summary>観測の記録を、プラットフォームに依らない形で読む。</summary>
+    IReadOnlyList<Onboarding.ObservedMessage> Messages(Onboarding.Observation observation);
+
+    /// <summary>DB のスキーマ。起動中なら読み、そうでなければ最後に読んだもの（&lt;data&gt;/generated/db-schema.json）。どちらもなければ null。</summary>
+    Task<Onboarding.DbSchema?> SchemaAsync(CancellationToken cancellationToken);
+
+    /// <summary>AI が遊ぶ観測（設定作成役。画面だけを見せる）。</summary>
+    Task<Onboarding.Observation> ObserveAiAsync(Run run, RoleAgent agent, TimeSpan duration, int maxSteps, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// 設定作成役を動かす（設計書 第12.6節の起動の手順。見せる範囲は役割の表のとおり）。readCode ならアプリのコードを読ませる（読むだけ）。
+    /// 代役（scripted）なら AI を使わず、Output も Error も null を返す（呼び出し側が決まった出力を使う）。
+    /// </summary>
+    Task<(JsonObject? Output, string? Error)> ConfigAuthorAsync(Run run, RoleAgent agent, string task, string prompt, string schema, bool readCode, CancellationToken cancellationToken);
+
+    /// <summary>DB の値の実態（NOT NULL の実態、連番の欠け）。起動していなければ空。下書きの構造の不変条件に使う。</summary>
+    Task<(IReadOnlyList<Onboarding.ColumnStats> Columns, IReadOnlyList<Onboarding.SequenceStats> Sequences)> DbStatsAsync(Onboarding.DbSchema schema, CancellationToken cancellationToken);
+
+    /// <summary>宣言なしで回る検査（設計書 第24.11節）を、観測の記録に回す。起動中なら DB の構造の検査も行う。</summary>
+    Task<IReadOnlyList<Finding>> UndeclaredChecksAsync(Run run, IReadOnlyList<Onboarding.Observation> observations, CancellationToken cancellationToken);
 }
 
 /// <summary>検証環境（第14.1節のライフサイクル・観測・操作、第16章）。</summary>

@@ -34,18 +34,18 @@ public sealed class ReplayChecker
     /// <summary>再生する。game を指定すると、その対局だけ。</summary>
     public async Task<IReadOnlyList<Finding>> RunAsync(string? game, CancellationToken cancellationToken)
     {
-        var path = Path.Combine(_lab.Workspace.VerifyRepo, "rules", "replay.yaml");
-        if (!File.Exists(path))
-        {
-            return [Finding.Create("replay", "not_prepared", Severity.Low, 1, "coverage", "再生の設定（rules/replay.yaml）がないため、手のログからの再生をしていません（未確認）", null, [], "replay")];
-        }
-
+        // 既定値（設計書 第24.12節）に rules/replay.yaml を重ねる。log_sql と apply はアプリに依存するので、既定値にはない
         var errors = new ConfigErrors();
-        var root = YamlDocument.Parse(File.ReadAllText(path), "replay.yaml", errors);
-        var config = root == null ? null : Scenario.ToJson(root) as JsonObject;
+        var (root, _, _) = ConfigDefaults.LoadReplayRules(_lab.Workspace.VerifyRepo);
+        var config = Scenario.ToJson(YamlDocument.Wrap(root, "rules/replay.yaml", errors)) as JsonObject;
         if (config == null || errors.Any)
         {
             throw new CustosException("rules/replay.yaml を読めません：" + string.Join("; ", errors.Items));
+        }
+
+        if (config["log_sql"] is null)
+        {
+            return [Finding.Create("replay", "not_prepared", Severity.Low, 1, "coverage", "再生の設定（rules/replay.yaml の log_sql と apply）がないため、手のログからの再生をしていません（未確認）", null, [], "replay")];
         }
 
         var sql = config["log_sql"]?.GetValue<string>() ?? throw new CustosException("replay.yaml に log_sql がありません");

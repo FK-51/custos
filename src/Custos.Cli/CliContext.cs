@@ -25,7 +25,7 @@ public sealed class CliContext : IAsyncDisposable
     public Workspace Workspace => _workspace ??= Workspace.Resolve(_args.Get("verify-repo"), _args.Get("data-dir"), _args.Get("app-repo"), _args.Get("framework-repo"));
 
     /// <summary>設定の読み込みの結果（誤りを含む）。</summary>
-    public ConfigLoadResult ConfigResult => _config ??= ConfigLoader.Load(_args.Get("config-dir") ?? Workspace.ConfigDir);
+    public ConfigLoadResult ConfigResult => _config ??= ConfigLoader.Load(_args.Get("config-dir") ?? Workspace.ConfigDir, ConfigLoader.GeneratedDir(Workspace.DataDir));
 
     /// <summary>誤りのない設定。誤りがあれば例外。</summary>
     public ConfigSet Config => ConfigResult.Require();
@@ -53,6 +53,9 @@ public sealed class CliContext : IAsyncDisposable
 
     /// <summary>段階4の校正。アダプタが対応していなければ例外。</summary>
     public ICalibration Calibration => Adapter.Calibration ?? throw Unsupported("段階4の校正");
+
+    /// <summary>最初の繋ぎ込み（観測、下書きの材料）。アダプタが対応していなければ例外。</summary>
+    public IOnboarding Onboarding => Adapter.Onboarding ?? throw Unsupported("最初の繋ぎ込み（観測と下書き）");
 
     /// <summary>段階5の性能。アダプタが対応していなければ例外。</summary>
     public IPerformance Performance => Adapter.Performance ?? throw Unsupported("段階5の性能");
