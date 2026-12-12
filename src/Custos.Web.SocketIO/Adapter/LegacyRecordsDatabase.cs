@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Verification.Judges;
-using Custos.Web.Records;
 using Microsoft.Data.Sqlite;
 
 namespace Custos.Web.SocketIO.Adapter;
@@ -36,7 +35,7 @@ public sealed class LegacyRecordsDatabase : IDisposable
     /// 過去の試行のレポートを判定し直すとき（抜き取り検証）は、そのレポートのセッションと範囲を渡す。
     /// いまの検証環境の記録を使うと、別の試行（後のカナリアなど）の通信まで判定してしまう。
     /// </summary>
-    public static async Task<LegacyRecordsDatabase> BuildAsync(Lab.Lab? lab, RecordStore store, long sinceSeq, long? untilSeq, bool withApp, CancellationToken cancellationToken)
+    public static async Task<LegacyRecordsDatabase> BuildAsync(Lab.Lab? lab, LegacyRecordStore store, long sinceSeq, long? untilSeq, bool withApp, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(store);
         var connection = new SqliteConnection("Data Source=:memory:");
@@ -170,7 +169,7 @@ public sealed class LegacyRecordsDatabase : IDisposable
 public static class LegacySent
 {
     /// <summary>記録のすべての s2c のイベント（いままでの SentSchemaJudge(store) と同じく、はじめから）。</summary>
-    public static IReadOnlyList<SentMessage> From(RecordStore store)
+    public static IReadOnlyList<SentMessage> From(LegacyRecordStore store)
     {
         ArgumentNullException.ThrowIfNull(store);
         return store.Events(0, "s2c").Select(e => new SentMessage(e.EventName, e.Args?.DeepClone())).ToList();

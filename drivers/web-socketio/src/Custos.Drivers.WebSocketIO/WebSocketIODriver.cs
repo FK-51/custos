@@ -58,6 +58,9 @@ public sealed class WebSocketIODriver : IDriver
     /// <summary>ほかの部品から見た、残している異常（リセットの後に有効にし直すもの）の当たった回数の累計。</summary>
     public IReadOnlyDictionary<string, int> StickyFaultHits => _stickyHits;
 
+    /// <summary>利用者として話す部品（custos-client。client と attacker のコンテナ）のプロジェクト（フレームワークのリポジトリからの相対）。</summary>
+    public const string UserAgentProject = "drivers/web-socketio/src/Custos.Drivers.WebSocketIO.Client/Custos.Drivers.WebSocketIO.Client.csproj";
+
     /// <summary>能力の宣言。テスト用API があるときだけ、時計・乱数・異常を宣言する。</summary>
     public static DriverDeclaration Declare(DriverSettings settings)
     {
@@ -88,7 +91,7 @@ public sealed class WebSocketIODriver : IDriver
             DriverDeclaration.CurrentProtocolVersion,
             capabilities,
             new DriverDeployment(
-                "drivers/web-socketio/src/Custos.Drivers.WebSocketIO.Client/Custos.Drivers.WebSocketIO.Client.csproj",
+                UserAgentProject,
                 "deploy/client.Dockerfile",
                 "drivers/web-socketio/testapi",
                 [settings.ProtocolPath],
@@ -531,6 +534,34 @@ public sealed class WebSocketIODriver : IDriver
         }
 
         return list;
+    }
+
+    /// <inheritdoc />
+    public JsonArray CompileFaultRules(JsonArray rules)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        var compiled = new JsonArray();
+        foreach (var node in rules)
+        {
+            if (node is not JsonObject rule || rule["match"] is not JsonObject match || match["event"]?.GetValue<string>() is not { } name)
+            {
+                compiled.Add(node?.DeepClone());
+                continue;
+            }
+
+            // Engine.IO の message（4）の中の Socket.IO の EVENT（2）か BINARY_EVENT（5。添付の数-）。名前空間（/nsp,）と確認応答の ID は省けるもの。
+            // 名前は JavaScript の JSON.stringify と同じ形で書かれる。ポーリングの本文は、パケットを \u001e で区切る
+            var head = "^4[25](?:\\d+-)?(?:/[^,]*,)?\\d*\\[";
+            var pattern = name == "*" ? head + "\"" : head + System.Text.RegularExpressions.Regex.Escape(JsJson.Stringify(JsonValue.Create(name)));
+            var copy = (JsonObject)rule.DeepClone();
+            var newMatch = (JsonObject)match.DeepClone();
+            newMatch["message_regex"] = pattern;
+            newMatch["split"] = "\u001e";
+            copy["match"] = newMatch;
+            compiled.Add(copy);
+        }
+
+        return compiled;
     }
 
     /// <inheritdoc />

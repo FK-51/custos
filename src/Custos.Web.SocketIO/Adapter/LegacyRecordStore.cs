@@ -4,20 +4,17 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Custos.Drivers.WebSocketIO.Wire;
 
-namespace Custos.Web.Records;
-
-/// <summary>プロキシが書いた「最後に動きがあった時刻」。</summary>
-public sealed record ProxyActivity(DateTimeOffset LastActivity, long LastSeq, int OpenConnections, int OpenWebSockets, int Inflight);
+namespace Custos.Web.SocketIO.Adapter;
 
 /// <summary>
 /// 通信の記録を読む（管理側だけ）。events.jsonl を1行ずつ読み、イベント単位の記録として返す。
 /// </summary>
-public sealed class RecordStore
+public sealed class LegacyRecordStore
 {
     private readonly string _dir;
 
     /// <summary>セッションの記録のディレクトリを指定して作る。</summary>
-    public RecordStore(string dir)
+    public LegacyRecordStore(string dir)
     {
         _dir = dir;
     }
@@ -27,41 +24,6 @@ public sealed class RecordStore
 
     /// <summary>events.jsonl の場所。</summary>
     public string EventsPath => Path.Combine(_dir, "events.jsonl");
-
-    /// <summary>プロキシの動きの状態。</summary>
-    public ProxyActivity Activity()
-    {
-        var path = Path.Combine(_dir, "activity.json");
-        for (var attempt = 0; attempt < 5; attempt++)
-        {
-            try
-            {
-                if (!File.Exists(path))
-                {
-                    return new ProxyActivity(DateTimeOffset.MinValue, 0, 0, 0, 0);
-                }
-
-                var node = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
-                if (node == null)
-                {
-                    continue;
-                }
-
-                return new ProxyActivity(
-                    DateTimeOffset.Parse(node["last_activity"]?.GetValue<string>() ?? "0001-01-01T00:00:00Z", CultureInfo.InvariantCulture),
-                    node["last_seq"]?.GetValue<long>() ?? 0,
-                    node["open_connections"]?.GetValue<int>() ?? 0,
-                    node["open_websockets"]?.GetValue<int>() ?? 0,
-                    node["inflight"]?.GetValue<int>() ?? 0);
-            }
-            catch (Exception e) when (e is IOException or JsonException or FormatException)
-            {
-                Thread.Sleep(10);
-            }
-        }
-
-        return new ProxyActivity(DateTimeOffset.MinValue, 0, 0, 0, 0);
-    }
 
     /// <summary>すべての記録（seq より後）。書きかけの最後の行は読まない。</summary>
     public IReadOnlyList<RecordEntry> Read(long sinceSeq = 0)

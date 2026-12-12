@@ -5,7 +5,6 @@ using Custos.Core.Drivers;
 using Custos.Core.Facts;
 using Custos.Drivers.WebSocketIO;
 using Custos.Drivers.WebSocketIO.Wire;
-using Custos.Web.Records;
 using Custos.Web.SocketIO.Adapter;
 using Custos.Web.Wire;
 
@@ -92,14 +91,14 @@ public sealed class DriverInterpreterTests
         {
             Directory.CreateDirectory(dir);
 
-            // いままでの読み方：events.jsonl を RecordStore.LatestBySocket で読む
+            // いままでの読み方：events.jsonl を LegacyRecordStore.LatestBySocket で読む
             var seq = 0L;
             File.WriteAllLines(Path.Combine(dir, "events.jsonl"), traffic.Legacy.Select(e =>
             {
                 e.Seq = ++seq;
                 return RecordJson.Serialize(e);
             }));
-            var legacy = new RecordStore(dir).LatestBySocket(["yourTurn", "anotherTurn"], "$.now");
+            var legacy = new LegacyRecordStore(dir).LatestBySocket(["yourTurn", "anotherTurn"], "$.now");
 
             // ドライバが開いた接続の利用者（OpenAsync で覚えるもの）
             Directory.CreateDirectory(Path.Combine(dir, "driver"));

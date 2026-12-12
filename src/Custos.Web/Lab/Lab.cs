@@ -30,6 +30,9 @@ public sealed class Lab : IAsyncDisposable
     private readonly ConfigSet _config;
     private readonly DockerCli _docker;
     private readonly Action<string> _log;
+
+    /// <summary>ドライバの利用者として話す部品（client、attacker のコンテナ）の作り方：名前からプロジェクトの場所（ドライバの DriverDeployment）。</summary>
+    private readonly IReadOnlyDictionary<string, string> _userAgentProjects;
     private readonly Dictionary<string, AgentSession> _sessions = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _sessionLock = new(1, 1);
 
@@ -37,12 +40,13 @@ public sealed class Lab : IAsyncDisposable
     private LabState? _state;
 
     /// <summary>作る。</summary>
-    public Lab(Workspace workspace, ConfigSet config, DockerCli docker, Action<string> log)
+    public Lab(Workspace workspace, ConfigSet config, DockerCli docker, Action<string> log, IReadOnlyDictionary<string, string>? userAgentProjects = null)
     {
         _workspace = workspace;
         _config = config;
         _docker = docker;
         _log = log;
+        _userAgentProjects = userAgentProjects ?? new Dictionary<string, string>(StringComparer.Ordinal);
         _state = LabState.Load(workspace, config.Environment.Project);
     }
 
@@ -68,7 +72,7 @@ public sealed class Lab : IAsyncDisposable
     public Uri PublicUrl => new($"http://{_config.Environment.PublicHost}:{_config.Environment.PublicPort.ToString(CultureInfo.InvariantCulture)}");
 
     /// <summary>通信の記録。</summary>
-    public RecordStore Records => new(State.RecordsDir);
+    public ProxyActivity ReadProxyActivity() => ProxyActivity.Read(State.RecordsDir);
 
     /// <summary>DB のファイルの、ops の中での場所。</summary>
     public string DbPathInOps => "/appdata/" + _config.Environment.App.DbFile;
@@ -93,7 +97,7 @@ public sealed class Lab : IAsyncDisposable
             await DownAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        var builder = new ImageBuilder(_workspace, _docker, _log);
+        var builder = new ImageBuilder(_workspace, _docker, _log, _userAgentProjects);
         var agents = await builder.BuildAgentsAsync(cancellationToken).ConfigureAwait(false);
         var sandbox = await builder.BuildSandboxAsync(AgentSelection.ConfiguredAgents(_config.Agents), cancellationToken).ConfigureAwait(false);
         await builder.BuildAnalyzerAsync(cancellationToken).ConfigureAwait(false);

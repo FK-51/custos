@@ -253,8 +253,9 @@ public static class PerfRunner
         var baseline = await SeriesAsync(platform, runs, ConformanceGames, ConformanceConcurrency, 21, run, "negative-a", cancellationToken).ConfigureAwait(false);
         var same = await SeriesAsync(platform, runs, ConformanceGames, ConformanceConcurrency, 21, run, "negative-b", cancellationToken).ConfigureAwait(false);
 
-        // 性能のカナリア：アプリから利用者へのすべてのイベントを 120 ms 遅らせる（基盤の異常の規則。作り替えの間は、イベントの名前の読み解きはプロキシの中）
-        await platform.Foundation.SetFaultRulesAsync([new JsonObject { ["name"] = "perf-canary-delay", ["action"] = "delay", ["ms"] = 120, ["match"] = new JsonObject { ["event"] = "*", ["dir"] = "s2c" } }], cancellationToken).ConfigureAwait(false);
+        // 性能のカナリア：アプリから利用者へのすべてのイベントを 120 ms 遅らせる（基盤の異常の規則。イベントの見分け方はドライバが基盤のプロキシの形に直す）
+        var canaryRules = platform.Driver.CompileFaultRules([new JsonObject { ["name"] = "perf-canary-delay", ["action"] = "delay", ["ms"] = 120, ["match"] = new JsonObject { ["event"] = "*", ["dir"] = "s2c" } }]);
+        await platform.Foundation.SetFaultRulesAsync(canaryRules, cancellationToken).ConfigureAwait(false);
         await Task.Delay(200, cancellationToken).ConfigureAwait(false);
         var canary = await SeriesAsync(platform, runs, ConformanceGames, ConformanceConcurrency, 21, run, "positive-canary", cancellationToken).ConfigureAwait(false);
         await platform.Foundation.SetFaultRulesAsync([], cancellationToken).ConfigureAwait(false);

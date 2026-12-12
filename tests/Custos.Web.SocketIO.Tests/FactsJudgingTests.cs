@@ -10,7 +10,6 @@ using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Verification.Judges;
 using Custos.Verification.Scenarios;
 using Custos.Core.Scenarios;
-using Custos.Web.Records;
 using Custos.Web.SocketIO.Adapter;
 
 namespace Custos.Web.SocketIO.Tests;
@@ -105,7 +104,7 @@ public sealed class FactsJudgingTests
         }
     }
 
-    private static RecordStore WriteLegacy(DriverInterpreterTests.Traffic traffic, string dir)
+    private static LegacyRecordStore WriteLegacy(DriverInterpreterTests.Traffic traffic, string dir)
     {
         var seq = 0L;
         File.WriteAllLines(Path.Combine(dir, "events.jsonl"), traffic.Legacy.Select(e =>
@@ -113,7 +112,7 @@ public sealed class FactsJudgingTests
             e.Seq = ++seq;
             return RecordJson.Serialize(e);
         }));
-        return new RecordStore(dir);
+        return new LegacyRecordStore(dir);
     }
 
     /// <summary>判定器に渡す、基盤とドライバ（基盤は空）。</summary>

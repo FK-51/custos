@@ -5,7 +5,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
-using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.Wire;
 
 namespace Custos.Agent.Proxy;
@@ -25,17 +24,17 @@ public sealed record ProxyOptions(
 /// 記録用のプロキシ（段階0の指示書 タスク5、設計書 第13.3節）。
 /// - 利用者側からの通信を、アプリへそのまま中継する（内容もヘッダーも変えない。制約5）。
 /// - 基盤の生の記録（raw.jsonl）を、プロトコルを解釈せずに残す（接続の開閉、HTTP の要求と応答、WebSocket のメッセージ、遮断と注入）。
-///   本文は、プロトコルの経路（Socket.IO の経路）だけ残し、ほかの経路は大きさとハッシュだけにする（アダプタ適合キットの作業指示書 タスク3の2）。
-/// - 写しを Engine.IO / Socket.IO のパケットに読み解き、イベント単位で記録する（events.jsonl。読み手がドライバの事実に移り終えるまでの間）。
+///   本文は、プロトコルの経路（ドライバの宣言の ProtocolPaths）だけ残し、ほかの経路は大きさとハッシュだけにする（アダプタ適合キットの作業指示書 タスク3の2）。
+///   プロトコル（Socket.IO、Engine.IO など）の読み解きはしない。生の記録から事実を作るのはドライバ。
 /// - /__verify/ で始まるパスは遮断する（設計書 第12.6節）。
-/// - 管理側が書いた規則で、遅延、エラーの応答、切断、CSS の差し込みを注入する。
+/// - 管理側が書いた規則で、遅延、エラーの応答、切断、CSS の差し込みを注入する。メッセージ単位の規則は、ドライバが作った形
+///   （正規表現と区切りの文字）で当てる（ドライバの IDriver.CompileFaultRules）。
 /// </summary>
 public sealed class ProxyServer : IDisposable
 {
     private static readonly byte[] BlockedResponse = Encoding.ASCII.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     private readonly ProxyOptions _options;
     private readonly RecordSink _sink;
-    private readonly RecordDecoder _decoder = new();
     private readonly RuleWatcher? _rules;
     private readonly HashSet<TcpClient> _clients = [];
     private readonly object _clientsGate = new();
@@ -76,7 +75,6 @@ public sealed class ProxyServer : IDisposable
                 client.Dispose();
             }
 
-            _sink.Write(new RecordEntry { Kind = "conn", Event = "drop_all", Client = "-", Injected = "drop_all" }, activity: true);
             Raw(new WebRawRecord { Type = RawRecordTypes.Note, Event = "drop_all", Client = "-", Injected = "drop_all" });
         }
     }
@@ -116,7 +114,6 @@ public sealed class ProxyServer : IDisposable
         }
 
         _sink.Connections(1);
-        _sink.Write(new RecordEntry { Kind = "conn", Event = "open", Conn = conn, Client = clientAddress }, activity: false);
         Raw(new WebRawRecord { Type = RawRecordTypes.ConnOpen, Conn = conn, Client = clientAddress });
         TcpClient? upstream = null;
         string? closeReason = null;
@@ -137,16 +134,11 @@ public sealed class ProxyServer : IDisposable
 
                 var stopwatch = Stopwatch.StartNew();
                 var path = request.Path;
-                // Socket.IO のパス：/socket.io/ と、末尾の / を外した /socket.io の両方（addTrailingSlash: false や、308 で / を外された要求）
+                // プロトコルの経路（ドライバの宣言）：その経路と、末尾の / を外した経路の両方（addTrailingSlash: false や、308 で / を外された要求）。本文を生の記録に残す
                 var socketIoBase = _options.SocketIoPath.TrimEnd('/');
                 var isSocketIo = path == socketIoBase || path.StartsWith(socketIoBase + "/", StringComparison.Ordinal);
-                var sid = request.Query("sid");
-                var transport = request.Query("transport");
-                var longPoll = isSocketIo && request.Method == "GET" && transport == "polling" && sid != null;
-                if (!longPoll)
-                {
-                    _sink.Inflight(1);
-                }
+                var open = true;
+                _sink.Inflight(1);
 
                 try
                 {
@@ -155,7 +147,6 @@ public sealed class ProxyServer : IDisposable
                     {
                         await clientReader.ReadBodyAsync(HttpMessageReader.RequestFraming(request), request.ContentLength, _ => Task.CompletedTask, null, cancellationToken).ConfigureAwait(false);
                         await clientStream.WriteAsync(BlockedResponse, cancellationToken).ConfigureAwait(false);
-                        _sink.Write(HttpEntry(conn, clientAddress, request, null, 404, string.Empty, 0, 0, null, stopwatch, blocked: true), activity: true);
                         var blockedSeq = Raw(RequestRecord(conn, clientAddress, request, null, null, 0, keep: false));
                         Raw(ResponseRecord(conn, clientAddress, request, blockedSeq, 404, string.Empty, null, 0, null, stopwatch, keep: false, injected: null, blocked: true));
                         closeReason = "blocked";
@@ -182,12 +173,10 @@ public sealed class ProxyServer : IDisposable
                                 await clientReader.ReadBodyAsync(HttpMessageReader.RequestFraming(request), request.ContentLength, _ => Task.CompletedTask, null, cancellationToken).ConfigureAwait(false);
                                 var statusText = rule.Status.ToString(CultureInfo.InvariantCulture);
                                 await clientStream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {statusText} Injected\r\nContent-Length: 0\r\n\r\n"), cancellationToken).ConfigureAwait(false);
-                                _sink.Write(HttpEntry(conn, clientAddress, request, null, rule.Status, string.Empty, 0, 0, null, stopwatch, blocked: false, injected), activity: true);
                                 var injectedSeq = Raw(RequestRecord(conn, clientAddress, request, null, null, 0, keep: false));
                                 Raw(ResponseRecord(conn, clientAddress, request, injectedSeq, rule.Status, string.Empty, null, 0, null, stopwatch, keep: false, injected, blocked: false));
                                 continue;
                             case "drop_connection":
-                                _sink.Write(HttpEntry(conn, clientAddress, request, null, 0, string.Empty, 0, 0, null, stopwatch, blocked: false, rule.Name), activity: true);
                                 var droppedSeq = Raw(RequestRecord(conn, clientAddress, request, null, null, 0, keep: false));
                                 Raw(ResponseRecord(conn, clientAddress, request, droppedSeq, 0, string.Empty, null, 0, null, stopwatch, keep: false, rule.Name, blocked: false));
                                 return;
@@ -214,18 +203,18 @@ public sealed class ProxyServer : IDisposable
                         _sink.WriteRaw(conn, "c2s", request.Raw);
                     }
 
-                    // 要求の本文：そのまま転送し、Socket.IO なら写しを読み解く
+                    // 要求の本文：そのまま転送し、プロトコルの経路なら生の記録に残す
                     long requestSeq;
                     var requestBody = new MemoryStream();
                     long requestBytes = 0;
                     var requestFraming = HttpMessageReader.RequestFraming(request);
-                    if (isSocketIo && request.Method == "POST" && Rules.Rules.Any(r => r.EventName != null))
+                    if (isSocketIo && request.Method == "POST" && Rules.Rules.Any(r => r.MessageRegex != null))
                     {
-                        // イベント単位の規則があるときは、本文を読んでから判断する
+                        // メッセージ単位の規則があるときは、本文を読んでから判断する
                         var buffered = new MemoryStream();
                         await clientReader.ReadBodyAsync(requestFraming, request.ContentLength, raw => { buffered.Write(raw.Span); return Task.CompletedTask; }, d => requestBody.Write(d.Span), cancellationToken).ConfigureAwait(false);
                         requestSeq = Raw(RequestRecord(conn, clientAddress, request, forwardedHead, requestBody.ToArray(), requestBody.Length, keep: true));
-                        var action = await ApplyEventRulesAsync(conn, clientAddress, "c2s", RecordDecoder.BodyText(requestBody.ToArray()), cancellationToken).ConfigureAwait(false);
+                        var action = await ApplyMessageRulesAsync(conn, clientAddress, "c2s", BodyText(requestBody.ToArray()), cancellationToken).ConfigureAwait(false);
                         if (action == "drop_connection")
                         {
                             return;
@@ -279,14 +268,6 @@ public sealed class ProxyServer : IDisposable
                         break;
                     }
 
-                    // 送った packet は、アプリが受け付けた（2xx）ときだけイベントとして記録する。
-                    // 308 などで受け付けられなかった本文は、転送し直されたときに記録される（二重に数えない）
-                    var accepted = response.Status is >= 200 and < 300;
-                    if (isSocketIo && request.Method == "POST" && requestBody.Length > 0 && accepted)
-                    {
-                        WriteEntries(_decoder.DecodePolling(conn, clientAddress, sid, "c2s", RecordDecoder.BodyText(requestBody.ToArray())));
-                    }
-
                     // WebSocket への切り替え
                     if (response.Status == 101 && request.IsWebSocketUpgrade)
                     {
@@ -296,15 +277,14 @@ public sealed class ProxyServer : IDisposable
                             _sink.WriteRaw(conn, "s2c", response.Raw);
                         }
 
-                        _sink.Write(HttpEntry(conn, clientAddress, request, forwardedHead, 101, response.HeaderBlock, requestBytes, 0, null, stopwatch, blocked: false, injected), activity: true);
                         Raw(ResponseRecord(conn, clientAddress, request, requestSeq, 101, response.HeaderBlock, null, 0, null, stopwatch, keep: false, injected, blocked: false));
-                        if (!longPoll)
+                        if (open)
                         {
                             _sink.Inflight(-1);
-                            longPoll = true;
+                            open = false;
                         }
 
-                        await TunnelAsync(conn, clientAddress, sid, isSocketIo, clientStream, clientReader.TakeBuffered(), upstreamStream, upstreamReader.TakeBuffered(), cancellationToken).ConfigureAwait(false);
+                        await TunnelAsync(conn, clientAddress, isSocketIo, clientStream, clientReader.TakeBuffered(), upstreamStream, upstreamReader.TakeBuffered(), cancellationToken).ConfigureAwait(false);
                         closeReason = "websocket closed";
                         break;
                     }
@@ -326,7 +306,7 @@ public sealed class ProxyServer : IDisposable
                         responseHash = Convert.ToHexStringLower(SHA256.HashData(responseBody.ToArray()));
                         if (isSocketIo && request.Method == "GET")
                         {
-                            var action = await ApplyEventRulesAsync(conn, clientAddress, "s2c", RecordDecoder.BodyText(responseBody.ToArray()), cancellationToken).ConfigureAwait(false);
+                            var action = await ApplyMessageRulesAsync(conn, clientAddress, "s2c", BodyText(responseBody.ToArray()), cancellationToken).ConfigureAwait(false);
                             if (action == "drop_connection")
                             {
                                 return;
@@ -381,13 +361,7 @@ public sealed class ProxyServer : IDisposable
                         responseHash = Convert.ToHexStringLower(hash.GetHashAndReset());
                     }
 
-                    var responseEntries = isSocketIo && request.Method == "GET" && accepted
-                        ? _decoder.DecodePolling(conn, clientAddress, sid, "s2c", RecordDecoder.BodyText(responseBody.ToArray()))
-                        : [];
-                    var sidFromOpen = responseEntries.Select(e => e.Sid).FirstOrDefault(s => s != null);
                     Raw(ResponseRecord(conn, clientAddress, request, requestSeq, response.Status, response.HeaderBlock, isSocketIo ? responseBody.ToArray() : null, responseBytes, responseHash, stopwatch, keep: isSocketIo, injected, blocked: false));
-                    _sink.Write(HttpEntry(conn, clientAddress, request, forwardedHead, response.Status, response.HeaderBlock, requestBytes, responseBytes, responseHash, stopwatch, blocked: false, injected, sid ?? sidFromOpen), activity: !longPoll || responseEntries.Any(IsActivity));
-                    WriteEntries(responseEntries);
                     if (responseFraming == BodyFraming.UntilClose || request.WantsClose || response.WantsClose)
                     {
                         closeReason = "connection: close";
@@ -396,7 +370,7 @@ public sealed class ProxyServer : IDisposable
                 }
                 finally
                 {
-                    if (!longPoll)
+                    if (open)
                     {
                         _sink.Inflight(-1);
                     }
@@ -418,50 +392,50 @@ public sealed class ProxyServer : IDisposable
 
             _sink.Connections(-1);
             _sink.CloseRaw(conn);
-            _sink.Write(new RecordEntry { Kind = "conn", Event = "close", Conn = conn, Client = clientAddress, Error = closeReason }, activity: false);
             Raw(new WebRawRecord { Type = RawRecordTypes.ConnClose, Conn = conn, Client = clientAddress, Reason = closeReason });
         }
     }
 
     private static bool Fires(ProxyRule rule) => rule.Probability >= 1.0 || Random.Shared.NextDouble() < rule.Probability;
 
-    private async Task<string?> ApplyEventRulesAsync(long conn, string clientAddress, string dir, string body, CancellationToken cancellationToken)
+    /// <summary>
+    /// メッセージ単位の規則（遅延、切断）を、HTTP の本文に当てる。本文は規則の区切りの文字で分け、分けたものごとに正規表現で当てる。
+    /// 切断したら "drop_connection" を返す。
+    /// </summary>
+    private async Task<string?> ApplyMessageRulesAsync(long conn, string clientAddress, string dir, string body, CancellationToken cancellationToken)
     {
-        if (!Rules.Rules.Any(r => r.EventName != null) || body.Length == 0)
+        if (!Rules.Rules.Any(r => r.MessageRegex != null) || body.Length == 0)
         {
             return null;
         }
 
-        var events = new RecordDecoder().DecodePolling(0, "-", "rule", dir, body).Select(e => e.EventName).Where(n => n != null).ToList();
-        foreach (var name in events)
+        foreach (var rule in Rules.ForMessages(dir, body))
         {
-            foreach (var rule in Rules.ForEvent(dir, name))
+            if (!Fires(rule))
             {
-                if (!Fires(rule))
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                if (rule.Action == "delay")
-                {
-                    await Task.Delay(rule.DelayMs, cancellationToken).ConfigureAwait(false);
-                }
-                else if (rule.Action == "drop_connection")
-                {
-                    _sink.Write(new RecordEntry { Kind = "conn", Event = "drop", Dir = dir, EventName = name, Client = "-", Injected = rule.Name }, activity: true);
-                    Raw(new WebRawRecord { Type = RawRecordTypes.Note, Event = "drop", Conn = conn, Client = clientAddress, Dir = dir, Injected = rule.Name });
-                    return "drop_connection";
-                }
+            if (rule.Action == "delay")
+            {
+                await Task.Delay(rule.DelayMs, cancellationToken).ConfigureAwait(false);
+            }
+            else if (rule.Action == "drop_connection")
+            {
+                Raw(new WebRawRecord { Type = RawRecordTypes.Note, Event = "drop", Conn = conn, Client = clientAddress, Dir = dir, Injected = rule.Name });
+                return "drop_connection";
             }
         }
 
         return null;
     }
 
+    /// <summary>本文を文字列にする（UTF-8。プロトコルの経路の本文だけに使う）。</summary>
+    private static string BodyText(byte[] body) => Encoding.UTF8.GetString(body);
+
     private async Task TunnelAsync(
         long conn,
         string clientAddress,
-        string? initialSid,
         bool isSocketIo,
         NetworkStream clientStream,
         ReadOnlyMemory<byte> clientBuffered,
@@ -470,10 +444,9 @@ public sealed class ProxyServer : IDisposable
         CancellationToken cancellationToken)
     {
         _sink.WebSockets(1);
-        var sidHolder = new string?[] { initialSid };
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var c2s = PumpAsync(conn, clientAddress, sidHolder, isSocketIo, "c2s", clientStream, clientBuffered, upstreamStream, linked);
-        var s2c = PumpAsync(conn, clientAddress, sidHolder, isSocketIo, "s2c", upstreamStream, upstreamBuffered, clientStream, linked);
+        var c2s = PumpAsync(conn, clientAddress, isSocketIo, "c2s", clientStream, clientBuffered, upstreamStream, linked);
+        var s2c = PumpAsync(conn, clientAddress, isSocketIo, "s2c", upstreamStream, upstreamBuffered, clientStream, linked);
         await Task.WhenAny(c2s, s2c).ConfigureAwait(false);
         await linked.CancelAsync().ConfigureAwait(false);
         try
@@ -485,16 +458,11 @@ public sealed class ProxyServer : IDisposable
         }
 
         _sink.WebSockets(-1);
-        if (sidHolder[0] is { } sid)
-        {
-            _decoder.Forget(sid);
-        }
     }
 
     private async Task PumpAsync(
         long conn,
         string clientAddress,
-        string?[] sidHolder,
         bool isSocketIo,
         string dir,
         NetworkStream from,
@@ -528,36 +496,13 @@ public sealed class ProxyServer : IDisposable
 
                 foreach (var message in parser.Feed(chunk.Span))
                 {
-                    var entries = isSocketIo ? _decoder.DecodeWebSocket(conn, clientAddress, sidHolder[0], dir, message) : [];
-                    if (sidHolder[0] == null)
+                    // メッセージ単位の規則（遅延、切断）：圧縮していないテキストのメッセージだけに当てる
+                    if (isSocketIo && message.Kind == "text" && !message.Compressed && Rules.Rules.Any(r => r.MessageRegex != null))
                     {
-                        foreach (var entry in entries.Where(e => e.Eio == "open" && e.EioData != null))
+                        var action = await ApplyMessageRulesAsync(conn, clientAddress, dir, Encoding.UTF8.GetString(message.Payload), linked.Token).ConfigureAwait(false);
+                        if (action == "drop_connection")
                         {
-                            sidHolder[0] = RecordDecoder.SidFromOpen(new EngineIoPacket(EngineIoPacketType.Open, entry.EioData, null));
-                            entry.Sid = sidHolder[0];
-                        }
-                    }
-
-                    // イベント単位の規則（遅延、切断）
-                    foreach (var name in entries.Select(e => e.EventName).Where(n => n != null))
-                    {
-                        foreach (var rule in Rules.ForEvent(dir, name))
-                        {
-                            if (!Fires(rule))
-                            {
-                                continue;
-                            }
-
-                            if (rule.Action == "delay")
-                            {
-                                await Task.Delay(rule.DelayMs, linked.Token).ConfigureAwait(false);
-                            }
-                            else if (rule.Action == "drop_connection")
-                            {
-                                _sink.Write(new RecordEntry { Kind = "conn", Event = "drop", Conn = conn, Dir = dir, EventName = name, Client = clientAddress, Injected = rule.Name }, activity: true);
-                                Raw(new WebRawRecord { Type = RawRecordTypes.Note, Event = "drop", Conn = conn, Client = clientAddress, Dir = dir, Injected = rule.Name });
-                                return;
-                            }
+                            return;
                         }
                     }
 
@@ -583,7 +528,6 @@ public sealed class ProxyServer : IDisposable
                         BodySize = message.Payload.Length,
                     });
 
-                    WriteEntries(entries);
                     if (message.IsClose)
                     {
                         return;
@@ -595,18 +539,6 @@ public sealed class ProxyServer : IDisposable
         {
         }
     }
-
-    private void WriteEntries(IEnumerable<RecordEntry> entries)
-    {
-        foreach (var entry in entries)
-        {
-            _sink.Write(entry, IsActivity(entry));
-        }
-    }
-
-    /// <summary>ping/pong と probe は「動き」に数えない（完了待ちのため）。</summary>
-    private static bool IsActivity(RecordEntry entry) =>
-        entry.Kind != "eio" || entry.Eio is not ("ping" or "pong" or "noop");
 
     /// <summary>基盤の生の記録を1単位書く。通し番号を返す。</summary>
     private long Raw(WebRawRecord record) => _sink.WriteRawRecord(record);
@@ -645,40 +577,6 @@ public sealed class ProxyServer : IDisposable
         Injected = injected,
         Blocked = blocked ? true : null,
     };
-
-    private static RecordEntry HttpEntry(
-        long conn,
-        string client,
-        HttpHead request,
-        byte[]? forwardedHead,
-        int status,
-        string responseHeaders,
-        long requestBytes,
-        long responseBytes,
-        string? responseHash,
-        Stopwatch stopwatch,
-        bool blocked,
-        string? injected = null,
-        string? sid = null) => new()
-        {
-            Kind = "http",
-            Conn = conn,
-            Client = client,
-            Sid = sid ?? request.Query("sid"),
-            Transport = request.Query("transport"),
-            Method = request.Method,
-            Target = request.Target,
-            Status = status,
-            RequestHeaders = request.HeaderBlock,
-            ForwardedRequestHeaders = forwardedHead == null ? null : HttpMessageReader.Parse(forwardedHead, false).HeaderBlock,
-            ResponseHeaders = responseHeaders,
-            RequestBytes = requestBytes,
-            ResponseBytes = responseBytes,
-            ResponseSha256 = responseHash,
-            Blocked = blocked ? true : null,
-            Injected = injected,
-            DurationMs = Math.Round(stopwatch.Elapsed.TotalMilliseconds, 3),
-        };
 
     /// <summary>わざと壊す確認（E-4）のため、転送する要求にヘッダーを足す。</summary>
     private static byte[] AddHeader(byte[] head, string name, string value)

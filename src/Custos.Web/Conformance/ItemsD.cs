@@ -6,7 +6,6 @@ using Custos.Core.Config;
 using Custos.Core.Judging;
 using Custos.Core.Util;
 using Custos.Web.Lab;
-using Custos.Web.Records;
 using Microsoft.Data.Sqlite;
 
 namespace Custos.Web.Conformance;

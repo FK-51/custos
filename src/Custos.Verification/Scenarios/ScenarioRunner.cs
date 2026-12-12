@@ -407,7 +407,8 @@ public sealed class ScenarioRunner
 
             case "fault":
                 {
-                    await _platform.Foundation.SetFaultRulesAsync(args["rules"] as JsonArray ?? [], cancellationToken).ConfigureAwait(false);
+                    // プロトコルの言葉で書いた規則（イベントの名前）は、ドライバが基盤のプロキシの形に直す
+                    await _platform.Foundation.SetFaultRulesAsync(_platform.Driver.CompileFaultRules(args["rules"] as JsonArray ?? []), cancellationToken).ConfigureAwait(false);
                     return (true, "プロキシの規則を変えました", null);
                 }
 

@@ -7,7 +7,6 @@ using Custos.Core.Results;
 using Custos.Core.Util;
 using Custos.Core.Foundations;
 using Custos.Verification.Onboarding;
-using Custos.Web.Records;
 using Custos.Web.Onboarding;
 
 namespace Custos.Web.SocketIO.Adapter;
@@ -39,7 +38,7 @@ internal sealed class WebOnboarding : IOnboarding
         }
 
         // 作り替えの間だけ：生の記録より前の観測は、いままでの記録から読む
-        var store = new RecordStore(observation.RecordsDir);
+        var store = new LegacyRecordStore(observation.RecordsDir);
         var entries = store.Read(observation.FromSeq - 1).Where(e => e.Seq <= observation.ToSeq).Select(e => (e.Dir ?? string.Empty, e.EventName, e.Sid, e.Kind));
         return ObservationSummary.Summarize(entries);
     }
@@ -65,7 +64,7 @@ internal sealed class WebOnboarding : IOnboarding
     internal static IReadOnlyList<ObservedMessage> ReadMessages(Observation observation)
     {
         ArgumentNullException.ThrowIfNull(observation);
-        var store = new RecordStore(observation.RecordsDir);
+        var store = new LegacyRecordStore(observation.RecordsDir);
         var pendingAcks = new Dictionary<(string, string, long), string>();
         var messages = new List<ObservedMessage>();
         foreach (var entry in store.Read(observation.FromSeq - 1))

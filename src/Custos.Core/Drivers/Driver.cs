@@ -106,6 +106,13 @@ public interface IDriver : IAsyncDisposable
     Task<ControlFact> ClearFaultsAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// 基盤の異常の規則（rules.json の形）のうち、プロトコルの言葉で書いたもの（match.event：イベントの名前。* はすべて、match.dir：向き）を、
+    /// 基盤のプロキシが読み解かずに当てられる形（match.message_regex：メッセージに当てる正規表現、match.split：本文の中のメッセージの区切り）に直す。
+    /// プロトコルの言葉を使っていない規則は、そのまま返す。
+    /// </summary>
+    JsonArray CompileFaultRules(JsonArray rules);
+
+    /// <summary>
     /// 負荷を出す（ops.load）：LLM を使わないボットの対局を、同時に Concurrency 局ずつ、合わせて Games 局。性能の計測（設計書 第13章、第23章）に使う。
     /// 宣言していなければ例外。
     /// </summary>

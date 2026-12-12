@@ -12,24 +12,32 @@ namespace Custos.Web.Lab;
 /// </summary>
 public sealed class ImageBuilder
 {
-    private static readonly IReadOnlyDictionary<string, (string Project, string Base)> Agents = new Dictionary<string, (string, string)>(StringComparer.Ordinal)
+    /// <summary>基盤の部品（プロキシ、管理側、ブラウザ）。利用者として話す部品（client）は、ドライバが渡す（DriverDeployment.UserAgentProject）。</summary>
+    private static readonly IReadOnlyDictionary<string, (string Project, string Base)> FoundationAgents = new Dictionary<string, (string, string)>(StringComparer.Ordinal)
     {
         ["proxy"] = ("src/Custos.Agent.Proxy/Custos.Agent.Proxy.csproj", "runtime_deps"),
         ["ops"] = ("src/Custos.Agent.Ops/Custos.Agent.Ops.csproj", "runtime_deps"),
-        ["client"] = ("drivers/web-socketio/src/Custos.Drivers.WebSocketIO.Client/Custos.Drivers.WebSocketIO.Client.csproj", "runtime_deps"),
         ["browser"] = ("src/Custos.Agent.Browser/Custos.Agent.Browser.csproj", "playwright"),
     };
 
     private readonly Workspace _workspace;
     private readonly DockerCli _docker;
     private readonly Action<string> _log;
+    private readonly IReadOnlyDictionary<string, (string Project, string Base)> _agents;
 
-    /// <summary>作る。</summary>
-    public ImageBuilder(Workspace workspace, DockerCli docker, Action<string> log)
+    /// <summary>作る。userAgentProjects は、ドライバの利用者として話す部品の名前からプロジェクトの場所（フレームワークのリポジトリからの相対）。</summary>
+    public ImageBuilder(Workspace workspace, DockerCli docker, Action<string> log, IReadOnlyDictionary<string, string>? userAgentProjects = null)
     {
         _workspace = workspace;
         _docker = docker;
         _log = log;
+        var agents = new Dictionary<string, (string Project, string Base)>(FoundationAgents, StringComparer.Ordinal);
+        foreach (var (name, project) in userAgentProjects ?? new Dictionary<string, string>(StringComparer.Ordinal))
+        {
+            agents[name] = (project, "runtime_deps");
+        }
+
+        _agents = agents;
     }
 
     /// <summary>フレームワークの土台のイメージ（deploy/base-images.json）。</summary>
@@ -47,7 +55,7 @@ public sealed class ImageBuilder
         var rid = arch == "arm64" ? "linux-arm64" : "linux-x64";
         var bases = BaseImages();
         var images = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (name, (project, baseKey)) in Agents)
+        foreach (var (name, (project, baseKey)) in _agents)
         {
             var context = Path.Combine(_workspace.BuildDir, name);
             var publish = Path.Combine(context, "publish");

@@ -113,7 +113,9 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter, IPlatform
         {
             if (_lab == null)
             {
-                _lab = new Lab.Lab(Workspace, Config, new DockerCli(Workspace.DockerConfigDir, _dockerHost ?? DefaultDockerHost()), Log);
+                // 利用者として話す部品（client）の作り方は、ドライバの宣言から渡す（基盤はドライバの中身を知らない）
+                var userAgents = new Dictionary<string, string>(StringComparer.Ordinal) { ["client"] = WebSocketIODriver.UserAgentProject };
+                _lab = new Lab.Lab(Workspace, Config, new DockerCli(Workspace.DockerConfigDir, _dockerHost ?? DefaultDockerHost()), Log, userAgents);
                 LabPlatforms.Register(_lab, this);
             }
 
@@ -204,7 +206,7 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
             containers[name] = await lab.ContainerStateAsync(name, cancellationToken).ConfigureAwait(false);
         }
 
-        var activity = lab.Records.Activity();
+        var activity = lab.ReadProxyActivity();
         return new JsonObject
         {
             ["project"] = state.Project,
@@ -217,7 +219,7 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
             ["proxy"] = new JsonObject
             {
                 ["last_activity"] = activity.LastActivity.ToString("O", CultureInfo.InvariantCulture),
-                ["last_seq"] = activity.LastSeq,
+                ["raw_last_seq"] = activity.LastSeq,
                 ["open_connections"] = activity.OpenConnections,
                 ["open_websockets"] = activity.OpenWebSockets,
             },
@@ -257,7 +259,8 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
     public IEnumerable<string> FormatRecords(RecordQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        return Format(_adapter.Lab.Records.Read(query.Since), query);
+        var driver = _adapter.CurrentDriver ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
+        return Format(driver.Facts(query.Since), query);
     }
 
     public Task<string> AppLogsAsync(CancellationToken cancellationToken) => _adapter.Lab.AppLogsAsync(null, cancellationToken);
@@ -271,8 +274,16 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
         var lines = facts.Select(FactLog.Serialize).ToList();
         if (check)
         {
-            var legacy = session != null ? new Custos.Web.Records.RecordStore(Path.Combine(_adapter.Workspace.RecordsDir, session)).Read() : _adapter.Lab.Records.Read();
-            var result = FactsComparison.Compare(legacy, driver.Facts(0));
+            // 作り替えの間に使った、いままでの記録（events.jsonl）との1対1の照合。記録用のプロキシは events.jsonl を書かなくなったので、
+            // events.jsonl のある古いセッションだけで照合できる
+            var dir = Path.Combine(_adapter.Workspace.RecordsDir, session ?? _adapter.Lab.State.SessionId);
+            if (!File.Exists(Path.Combine(dir, "events.jsonl")))
+            {
+                lines.Add("# このセッションには、いままでの記録（events.jsonl）がありません（照合できるのは、作り替えの前と間のセッションだけ）");
+                return lines;
+            }
+
+            var result = FactsComparison.Compare(new LegacyRecordStore(dir).Read(), driver.Facts(0));
             lines.Add($"# いままでの記録 {result.Legacy} 行、事実 {result.Facts} 件：{(result.Same ? "1対1で一致" : $"不一致（事実にない行 {result.Missing.Count}、記録にない事実 {result.Extra.Count}）")}");
             lines.AddRange(result.Missing.Take(20).Select(k => "# 事実にない行：" + k));
             lines.AddRange(result.Extra.Take(20).Select(k => "# 記録にない事実：" + k));
@@ -295,42 +306,48 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
         return await session.CallAsync(method, parameters, TimeSpan.FromMinutes(5), cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>記録を1件1行にする。All でなければ、Socket.IO のイベント（読み解けたもの）だけ。</summary>
-    private static IEnumerable<string> Format(IReadOnlyList<RecordEntry> entries, RecordQuery query)
+    /// <summary>
+    /// 事実を1件1行にする（custos record show）。All でなければ、送受信の事実のうち生存確認でないものだけ。Since と表示の番号は事実の通し番号。
+    /// </summary>
+    private static IEnumerable<string> Format(IReadOnlyList<Fact> facts, RecordQuery query)
     {
-        foreach (var entry in entries)
+        foreach (var fact in facts)
         {
-            if (!query.All && !(entry.Kind == "eio" && entry.Sio is not null and not "pending"))
+            if (!query.All && fact is not MessageFact { Keepalive: false })
             {
                 continue;
             }
 
-            if (query.EventName != null && entry.EventName != query.EventName)
+            if (query.EventName != null && (fact as MessageFact)?.Name != query.EventName)
             {
                 continue;
             }
 
             if (query.Raw)
             {
-                yield return RecordJson.Serialize(entry);
+                yield return FactLog.Serialize(fact);
                 continue;
             }
 
-            var args = entry.Args?.ToJsonString() ?? string.Empty;
-            if (args.Length > 300)
+            var what = fact switch
             {
-                args = args[..300] + "…";
-            }
-
-            var what = entry.Kind switch
-            {
-                "eio" => $"{entry.Sio} {entry.EventName} {args}{(entry.Ack is { } ack ? $" ack={ack}" : string.Empty)}{(entry.Valid == false ? " [invalid: " + entry.Error + "]" : string.Empty)}",
-                "http" => $"{entry.Method} {entry.Target} -> {entry.Status}{(entry.Blocked == true ? " [blocked]" : string.Empty)}",
-                _ => $"{entry.Kind} {entry.Event} {entry.Error}",
+                MessageFact m => $"{(m.Direction == MessageDirection.ToApp ? "→" : "←")} {m.User ?? "-",-10} {m.Transport ?? "-",-9} {m.Channel.ToString().ToLowerInvariant()} {m.Name} {Excerpt(m.Payload?.ToJsonString() ?? (m.PayloadSize > 0 ? $"（{m.PayloadSize} バイト、sha256 {m.PayloadSha256}）" : string.Empty))}{(m.Correlation is { } c ? $" corr={c}" : string.Empty)}{(m.Valid ? string.Empty : " [invalid: " + m.Error + "]")}",
+                ConnectionFact c => $"接続 {c.Event.ToString().ToLowerInvariant()} {c.User ?? "-"} {c.AppId ?? string.Empty} {c.Reason ?? string.Empty}",
+                ControlFact c => $"制御 {c.Action.ToString().ToLowerInvariant()} {(c.Ok ? "ok" : "ng")} {c.Detail}",
+                UnreadableFact u => $"読めなかったもの {u.Reason}",
+                _ => fact.Kind.ToString(),
             };
-            yield return $"{entry.Seq,6} {entry.Ts:HH:mm:ss.fff} c{entry.Conn} {entry.Client,-15} {entry.Sid ?? "-",-22} {entry.Transport ?? "-",-9} {entry.Dir ?? "-",-3} {what}";
+            var connection = fact switch
+            {
+                MessageFact m => m.Connection,
+                ConnectionFact c => c.Connection,
+                _ => "-",
+            };
+            yield return $"{fact.Seq,6} {fact.At:HH:mm:ss.fff} {connection,-22} {what}";
         }
     }
+
+    private static string Excerpt(string text) => text.Length > 300 ? text[..300] + "…" : text;
 
     private EnvironmentInfo Info(LabState state) =>
         new(state.Project, state.SessionId, state.BuildKind, state.AppImage, state.RecordsDir, state.Breakage, state.Profile, _adapter.Lab.PublicUrl);

@@ -8,7 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="../Custos.Core/Custos.Core.csproj" />
     <ProjectReference Include="../Custos.Web.Wire/Custos.Web.Wire.csproj" />
-    <ProjectReference Include="../../drivers/web-socketio/src/Custos.Drivers.WebSocketIO.Wire/Custos.Drivers.WebSocketIO.Wire.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Custos.Web.SocketIO" />

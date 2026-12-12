@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Custos.Web.SocketIO/Custos.Web.SocketIO.csproj" />
     <ProjectReference Include="../../drivers/web-socketio/src/Custos.Drivers.WebSocketIO/Custos.Drivers.WebSocketIO.csproj" />
+    <ProjectReference Include="../../src/Custos.Agent.Proxy/Custos.Agent.Proxy.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Include="Fixtures/**" CopyToOutputDirectory="PreserveNewest" />
