@@ -12,6 +12,7 @@ using Custos.Web.Lab;
 using Custos.Verification.Scenarios;
 using Custos.Verification.State;
 using Custos.Web.SocketIO.Adapter;
+using Custos.Verification.Probes;
 
 namespace Custos.Web.SocketIO.Calibration;
 
@@ -366,7 +367,7 @@ public sealed class CanaryRunner
                 // プロキシが注入した記録（injected にカナリアの名前）の数で見る
                 for (var attempt = 0; attempt < MaxGames; attempt++)
                 {
-                    var (games, gameFindings, _) = await new Probes.BotPlayRunner(_lab, _run, _log).RunAsync(1, seed + attempt, false, cancellationToken).ConfigureAwait(false);
+                    var (games, gameFindings, _) = await new BotPlayRunner(_lab.Platform(), _run, _log).RunAsync(1, seed + attempt, false, cancellationToken).ConfigureAwait(false);
                     played += games.Count;
                     findings.AddRange(gameFindings.Where(f => f.Category != "coverage"));
                     if (findings.Count > 0 || name == "accept-any-choice")
@@ -389,7 +390,7 @@ public sealed class CanaryRunner
 
                 if (name == "accept-any-choice")
                 {
-                    findings = [.. findings, .. (await new Probes.PhaseProber(_lab, _run, _log).RunAsync(cancellationToken).ConfigureAwait(false)).Where(f => f.Rule == "unoffered_choice_accepted")];
+                    findings = [.. findings, .. (await new PhaseProber(_lab.Platform(), _run, _log).RunAsync(cancellationToken).ConfigureAwait(false)).Where(f => f.Rule == "unoffered_choice_accepted")];
                 }
 
                 hits = await ExercisedCountAsync(name, method, startSeq, cancellationToken).ConfigureAwait(false);
@@ -440,7 +441,7 @@ public sealed class CanaryRunner
         try
         {
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            var (_, gameFindings, _) = await new Probes.BotPlayRunner(_lab, _run, _log).RunAsync(1, seed, false, cancellationToken).ConfigureAwait(false);
+            var (_, gameFindings, _) = await new BotPlayRunner(_lab.Platform(), _run, _log).RunAsync(1, seed, false, cancellationToken).ConfigureAwait(false);
             var (_, referenceFindings) = await new Repro.ReferenceHarness(_lab, _run, _log).RunAsync(null, cancellationToken).ConfigureAwait(false);
             foreach (var finding in gameFindings.Concat(referenceFindings).Where(f => f.Category != "coverage"))
             {

@@ -15,7 +15,7 @@ using Custos.Web.SocketIO.Calibration;
 using Custos.Web.SocketIO.Determinism;
 using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Performance;
-using Custos.Web.SocketIO.Probes;
+using Custos.Verification.Probes;
 using Custos.Web.SocketIO.Repro;
 using Custos.Verification.Scenarios;
 
@@ -49,7 +49,7 @@ internal sealed class WebJudging : IMachineJudging
 
     public async Task<JudgingResult> BotPlayAsync(Run run, int games, int seed, bool reset, CancellationToken cancellationToken)
     {
-        var (played, findings, reports) = await new BotPlayRunner(_adapter.Lab, run, _adapter.Log).RunAsync(games, seed, reset, cancellationToken).ConfigureAwait(false);
+        var (played, findings, reports) = await new BotPlayRunner(_adapter, run, _adapter.Log).RunAsync(games, seed, reset, cancellationToken).ConfigureAwait(false);
         var summary = new StringBuilder();
         summary.AppendLine(CultureInfo.InvariantCulture, $"対局 {played.Count} 回：最後まで {played.Count(g => g.StopReason == "all_finished")} 回、平均 {(played.Count == 0 ? 0 : played.Average(g => g.Moves)):F1} 手、平均 {(played.Count == 0 ? 0 : played.Average(g => g.Seconds)):F1} 秒");
         summary.Append(JudgeRunner.Summarize(reports));
@@ -57,21 +57,21 @@ internal sealed class WebJudging : IMachineJudging
     }
 
     public Task<IReadOnlyList<Finding>> FuzzAsync(Run run, IReadOnlyList<string> events, int rounds, int seed, CancellationToken cancellationToken) =>
-        new EventFuzzer(_adapter.Lab, run, seed, _adapter.Log).RunAsync(events, rounds, cancellationToken);
+        new EventFuzzer(_adapter, run, seed, _adapter.Log).RunAsync(events, rounds, cancellationToken);
 
     public Task<IReadOnlyList<Finding>> PhasesAsync(Run run, CancellationToken cancellationToken) =>
-        new PhaseProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new PhaseProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 
     public Task<IReadOnlyList<Finding>> AuthorityAsync(Run run, CancellationToken cancellationToken) =>
-        new AuthorityProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new AuthorityProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 
     public Task<IReadOnlyList<Finding>> SecretsAsync(Run run, CancellationToken cancellationToken) =>
-        new SecurityProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new SecurityProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 
     public Task<(JsonObject Summary, IReadOnlyList<Finding> Findings)> ReferenceAsync(Run run, string? game, CancellationToken cancellationToken) =>
         new ReferenceHarness(_adapter.Lab, run, _adapter.Log).RunAsync(game, cancellationToken);
 
-    public IReadOnlyList<Finding> StaticChecks(Run run) => Probes.StaticChecks.Run(_adapter.Workspace, run);
+    public IReadOnlyList<Finding> StaticChecks(Run run) => Custos.Verification.Probes.StaticChecks.Run(_adapter.Workspace, run);
 }
 
 /// <summary>段階2の再現性（再生、決定性、制限時間、切断と再起動）。</summary>

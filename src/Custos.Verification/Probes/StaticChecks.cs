@@ -3,12 +3,13 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Custos.Core.Config;
+using Custos.Core.Foundations;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Probes;
+namespace Custos.Verification.Probes;
 
 /// <summary>静的解析の規則。</summary>
 public sealed record StaticRule(string Id, Regex Pattern, Severity Severity, int Stage, string Category, string Description);

@@ -1,5 +1,5 @@
 using Custos.Core.Agents;
-using Custos.Web.SocketIO.Probes;
+using Custos.Verification.Probes;
 
 namespace Custos.Web.SocketIO.Tests;
 

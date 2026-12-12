@@ -1,18 +1,18 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Core.Facts;
+using Custos.Core.Foundations;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Judges;
-using Custos.Web.Records;
 using Custos.Verification.Scenarios;
 using Custos.Verification.State;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Probes;
+namespace Custos.Verification.Probes;
 
 /// <summary>1つの組み合わせ（局面 × イベント × 送り手）の結果。</summary>
 public sealed record PhaseProbeCase(string Phase, string Event, string Actor, string User, bool Allowed, string Outcome, IReadOnlyList<string> Changes, IReadOnlyList<string> Broadcasts);
@@ -28,14 +28,14 @@ public sealed record PhaseProbeCase(string Phase, string Event, string Actor, st
 public sealed class PhaseProber
 {
     private static readonly string[] ChoiceSetupFiles = ["choice.yaml", "playing.yaml"];
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public PhaseProber(Lab.Lab lab, Run run, Action<string> log)
+    public PhaseProber(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -44,13 +44,13 @@ public sealed class PhaseProber
     public async Task<IReadOnlyList<Finding>> RunAsync(CancellationToken cancellationToken)
     {
         var findings = new List<Finding>();
-        var authority = _lab.Config.Authority;
-        var templates = FuzzTemplates.Load(_lab.Workspace);
+        var authority = _platform.Config.Authority;
+        var templates = FuzzTemplates.Load(_platform.Workspace);
         var events = authority.Inputs.Values.Where(i => i.Kind == "event").Select(i => i.Target).Distinct(StringComparer.Ordinal).ToList();
         var cases = new List<PhaseProbeCase>();
         foreach (var phase in authority.Phases.Values)
         {
-            var setupPath = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "phases", phase.Name + ".yaml");
+            var setupPath = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "phases", phase.Name + ".yaml");
             if (!File.Exists(setupPath))
             {
                 _log($"局面 {phase.Name}：準備のシナリオ（scenarios/phases/{phase.Name}.yaml）がないため、検査しません");
@@ -74,7 +74,6 @@ public sealed class PhaseProber
                     if (variables == null)
                     {
                         (variables, actors) = await PrepareAsync(setupPath, cancellationToken).ConfigureAwait(false);
-                        await RefreshSocketsAsync(actors.Values.Distinct(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
                     }
 
                     if (!actors.TryGetValue(actor, out var user))
@@ -125,15 +124,15 @@ public sealed class PhaseProber
 
     private async Task<(Dictionary<string, JsonNode?> Variables, Dictionary<string, string> Actors)> PrepareAsync(string setupPath, CancellationToken cancellationToken)
     {
-        await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
+        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        var runner = new ScenarioRunner(_platform, _run, _log);
         var result = await runner.RunAsync(Scenario.Load(setupPath), cancellationToken).ConfigureAwait(false);
         if (!result.Ok)
         {
             throw new CustosException($"局面の準備のシナリオが失敗しました（{Path.GetFileName(setupPath)}）：{result.Error}");
         }
 
-        await _lab.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         var actors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (runner.Variables.TryGetValue("actors", out var node) && node is JsonObject map)
         {
@@ -152,8 +151,8 @@ public sealed class PhaseProber
     private async Task<PhaseProbeCase> ProbeAsync(string phase, string eventName, string actor, string user, Dictionary<string, JsonArray> templates, Dictionary<string, JsonNode?> variables, Dictionary<string, string> actors, CancellationToken cancellationToken)
     {
         var before = await SnapshotAsync(cancellationToken).ConfigureAwait(false);
-        var cursor = _lab.Records.Activity().LastSeq;
-        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
+        var cursor = Send.Cursor(_platform.Driver);
+        var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
         var args = templates.TryGetValue(eventName, out var template) ? (JsonArray)template.DeepClone() : new JsonArray(new JsonObject { ["roomId"] = "{room}" });
         // 送り手ごとの値：{me} は送り手の利用者、{me_*} は準備で覚えた「<利用者>_*」（例：{me_token} は送り手自身のトークン）
         var mine = new Dictionary<string, JsonNode?>(variables, StringComparer.Ordinal) { ["me"] = JsonValue.Create(user) };
@@ -163,21 +162,20 @@ public sealed class PhaseProber
         }
 
         var filled = Scenario.Substitute(args, mine) as JsonArray ?? [];
-        var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
         try
         {
-            await client.CallAsync("user.emit", new JsonObject { ["user"] = user, ["event"] = eventName, ["args"] = filled, ["ack"] = false }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await Send.EventAsync(_platform.Driver, user, eventName, filled, cancellationToken).ConfigureAwait(false);
         }
         catch (CustosException e)
         {
             return new PhaseProbeCase(phase, eventName, actor, user, false, "send_failed:" + e.Message, [], []);
         }
 
-        await _lab.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-        var health = await new AppHealthJudge().JudgeAsync(new JudgeContext(_lab.Platform(), _run, baseline), cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        var health = await new AppHealthJudge().JudgeAsync(new JudgeContext(_platform, _run, baseline), cancellationToken).ConfigureAwait(false);
         if (health.Findings.Any(f => f.Category == "server_down"))
         {
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             return new PhaseProbeCase(phase, eventName, actor, user, false, "crashed", [], []);
         }
 
@@ -190,9 +188,9 @@ public sealed class PhaseProber
     /// <summary>状態（SQL のキーと、送信された状態のキー）を読む。揮発するキーは除く。</summary>
     private async Task<Dictionary<string, string>> SnapshotAsync(CancellationToken cancellationToken)
     {
-        var volatileKeys = _lab.Config.State.Determinism.Volatile.ToHashSet(StringComparer.Ordinal);
-        var keys = _lab.Config.State.Keys.Values.Where(k => k.Source is SqlSource or SocketSource && !volatileKeys.Contains(k.Name)).ToList();
-        var results = await new StateReader(_lab.Platform()).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
+        var volatileKeys = _platform.Config.State.Determinism.Volatile.ToHashSet(StringComparer.Ordinal);
+        var keys = _platform.Config.State.Keys.Values.Where(k => k.Source is SqlSource or SocketSource && !volatileKeys.Contains(k.Name)).ToList();
+        var results = await new StateReader(_platform).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var result in results)
         {
@@ -224,65 +222,29 @@ public sealed class PhaseProber
         return changes;
     }
 
-    /// <summary>送り手以外の利用者に、状態を伝えるイベントが送られたか（authority.yaml の sent にあるイベント）。</summary>
+    /// <summary>
+    /// 送り手以外の利用者に、状態を伝えるイベントが送られたか（authority.yaml の sent にあるイベント）。
+    /// 事実の受け手の利用者で見分ける（ドライバが開いた接続の利用者。分からなければアプリが付けた識別子）。
+    /// </summary>
     private List<string> Broadcasts(long cursor, string sender, Dictionary<string, string> actors)
     {
-        var stateEvents = _lab.Config.Authority.Sent.Keys.ToHashSet(StringComparer.Ordinal);
-        var socketIds = _lab.Records.SocketIds();
-        var senderSockets = SocketsOf(sender);
+        var stateEvents = _platform.Config.Authority.Sent.Keys.ToHashSet(StringComparer.Ordinal);
+        var facts = _platform.Driver.Facts(0);
+        var appIds = facts.AppIds();
         var list = new List<string>();
-        foreach (var entry in _lab.Records.Read(cursor).Where(e => e.Kind == "eio" && e.Dir == "s2c" && e.Sio == "event" && e.EventName != null && stateEvents.Contains(e.EventName)))
+        foreach (var message in facts.Messages().Where(m => m.Seq > cursor && m.Direction == MessageDirection.FromApp && m.IsNamed() && stateEvents.Contains(m.Name ?? string.Empty)))
         {
-            var recipient = entry.Sid != null && socketIds.TryGetValue(entry.Sid, out var id) ? id : entry.Sid;
-            if (recipient != null && senderSockets.Contains(recipient))
+            if (message.User == sender)
             {
                 continue;
             }
 
-            var who = actors.FirstOrDefault(a => SocketsOf(a.Value).Contains(recipient ?? string.Empty)).Value ?? recipient;
-            list.Add($"{entry.EventName} が {who} に届いた");
+            var recipient = appIds.TryGetValue(message.Connection, out var id) ? id : message.Connection;
+            var who = message.User != null && actors.ContainsValue(message.User) ? message.User : recipient;
+            list.Add($"{message.Name} が {who} に届いた");
         }
 
         return list.Distinct(StringComparer.Ordinal).ToList();
-    }
-
-    private HashSet<string> SocketsOf(string user)
-    {
-        var set = new HashSet<string>(StringComparer.Ordinal);
-        if (_userSockets.TryGetValue(user, out var known))
-        {
-            set.UnionWith(known);
-        }
-
-        return set;
-    }
-
-    private readonly Dictionary<string, HashSet<string>> _userSockets = new(StringComparer.Ordinal);
-
-    /// <summary>利用者の socket.id を覚える（クライアントに問い合わせる）。</summary>
-    private async Task RefreshSocketsAsync(IEnumerable<string> users, CancellationToken cancellationToken)
-    {
-        var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-        foreach (var user in users)
-        {
-            try
-            {
-                var info = await client.CallObjectAsync("user.info", new JsonObject { ["user"] = user }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-                if (info["socket_id"]?.GetValue<string>() is { } socketId)
-                {
-                    if (!_userSockets.TryGetValue(user, out var set))
-                    {
-                        set = new HashSet<string>(StringComparer.Ordinal);
-                        _userSockets[user] = set;
-                    }
-
-                    set.Add(socketId);
-                }
-            }
-            catch (CustosException)
-            {
-            }
-        }
     }
 
     /// <summary>
@@ -292,14 +254,14 @@ public sealed class PhaseProber
     private async Task<IReadOnlyList<Finding>> OutOfChoicesAsync(CancellationToken cancellationToken)
     {
         var findings = new List<Finding>();
-        var dir = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "phases");
+        var dir = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "phases");
         var setup = ChoiceSetupFiles.Select(f => Path.Combine(dir, f)).FirstOrDefault(File.Exists);
         if (setup == null)
         {
             return findings;
         }
 
-        var protocol = BotProtocolLoader.Load(_lab.Workspace);
+        var protocol = BotProtocolLoader.Load(_platform.Workspace);
         var choiceEvent = protocol["choice_event"]?.GetValue<string>() ?? string.Empty;
         var choicesPath = protocol["choices_path"]?.GetValue<string>() ?? "$.choices";
         var kindPath = protocol["kind_path"]?.GetValue<string>();
@@ -310,21 +272,20 @@ public sealed class PhaseProber
         var attemptsFile = _run.FreeName("phase-unoffered.json");
         for (var round = 0; round < 3; round++)
         {
+            var roundStart = Send.Cursor(_platform.Driver);
             var (variables, actors) = await PrepareAsync(setup, cancellationToken).ConfigureAwait(false);
-            await RefreshSocketsAsync(actors.Values.Distinct(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
-            var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
 
-            // 選択を求められている利用者を探す（最後に届いたイベントが選択のイベントの人）
+            // 選択を求められている利用者を探す（この回の準備より後に、最後に届いたイベントが選択のイベントの人）
             string? chooser = null;
             JsonNode? payload = null;
+            var received = _platform.Driver.Facts(roundStart).Messages().Where(m => m.Direction == MessageDirection.FromApp && m.IsNamed() && m.Name != "ping").ToList();
             foreach (var user in actors.Values.Distinct(StringComparer.Ordinal))
             {
-                var events = await client.CallObjectAsync("user.events", new JsonObject { ["user"] = user, ["since"] = 0 }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-                var last = (events["events"] as JsonArray ?? []).OfType<JsonObject>().LastOrDefault(e => e["event"]?.GetValue<string>() is { } n && n != "ping");
-                if (last?["event"]?.GetValue<string>() == choiceEvent)
+                var last = received.LastOrDefault(m => m.User == user);
+                if (last?.Name == choiceEvent)
                 {
                     chooser = user;
-                    payload = (last["args"] as JsonArray)?.FirstOrDefault();
+                    payload = (last.Payload as JsonArray)?.FirstOrDefault()?.DeepClone();
                 }
             }
 
@@ -342,9 +303,9 @@ public sealed class PhaseProber
             var invalid = InvalidChoices(choices, objectField).Where(v => !offered.Contains(v?.ToJsonString())).Skip(round).FirstOrDefault();
             var reply = Fill(replyTemplate, invalid, variables);
             var before = await SnapshotAsync(cancellationToken).ConfigureAwait(false);
-            var cursor = _lab.Records.Activity().LastSeq;
-            await client.CallAsync("user.emit", new JsonObject { ["user"] = chooser, ["event"] = replyEvent, ["args"] = new JsonArray(reply), ["ack"] = false }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            await _lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            var cursor = Send.Cursor(_platform.Driver);
+            await Send.EventAsync(_platform.Driver, chooser, replyEvent, new JsonArray(reply), cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             var after = await SnapshotAsync(cancellationToken).ConfigureAwait(false);
             var changes = Diff(before, after);
             var broadcasts = Broadcasts(cursor, chooser, actors);

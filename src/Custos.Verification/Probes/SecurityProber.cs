@@ -2,18 +2,18 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Core.Facts;
+using Custos.Core.Foundations;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Verification.Judges;
 using Custos.Verification.Scenarios;
-using Custos.Web.SocketIO.Adapter;
 using Custos.Verification.State;
 
-namespace Custos.Web.SocketIO.Probes;
+namespace Custos.Verification.Probes;
 
 /// <summary>
 /// 隠し情報となりすましの検査（設計書 第25.5〜25.7節、第26.7節。AIは使わない）。
@@ -24,7 +24,7 @@ namespace Custos.Web.SocketIO.Probes;
 /// </summary>
 public sealed class SecurityProber
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
@@ -49,14 +49,14 @@ public sealed class SecurityProber
     private string HijackFile => _hijackFile ??= _run.FreeName("security-hijack.json");
 
     /// <summary>作る。</summary>
-    public SecurityProber(Lab.Lab lab, Run run, Action<string> log)
+    public SecurityProber(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
 
-    private string ScenarioPath(string name) => Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "security", name);
+    private string ScenarioPath(string name) => Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "security", name);
 
     /// <summary>すべて実行する。</summary>
     public async Task<IReadOnlyList<Finding>> RunAsync(CancellationToken cancellationToken)
@@ -80,15 +80,15 @@ public sealed class SecurityProber
             return [NotPrepared("秘密の値の検査", "register.yaml")];
         }
 
-        var keys = (_lab.Config.Security?.SecretStateKeys ?? []).Select(k => _lab.Config.State.Keys.GetValueOrDefault(k)).OfType<StateKey>().Where(k => k.Source is SqlSource).ToList();
+        var keys = (_platform.Config.Security?.SecretStateKeys ?? []).Select(k => _platform.Config.State.Keys.GetValueOrDefault(k)).OfType<StateKey>().Where(k => k.Source is SqlSource).ToList();
         if (keys.Count == 0)
         {
             return [];
         }
 
-        await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         var scenario = Scenario.Load(path);
-        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
+        var runner = new ScenarioRunner(_platform, _run, _log);
         for (var i = 0; i < count; i++)
         {
             runner.Variables["user"] = JsonValue.Create($"tok{i.ToString(CultureInfo.InvariantCulture)}");
@@ -100,19 +100,19 @@ public sealed class SecurityProber
             }
         }
 
-        await _lab.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         var findings = new List<Finding>();
         var report = new JsonArray();
         foreach (var key in keys)
         {
             var sql = ((SqlSource)key.Source).Sql;
-            var rows = await _lab.QueryAsync(sql, cancellationToken).ConfigureAwait(false);
+            var rows = await _platform.Foundation.QueryAsync(sql, cancellationToken).ConfigureAwait(false);
             var pairs = (rows["rows"] as JsonArray ?? []).OfType<JsonArray>().Select(r => (Entity: r[0]?.ToString() ?? string.Empty, Value: r.Count > 1 ? r[1]?.ToString() : null)).Where(p => p.Value != null).ToList();
             var publicValues = new List<string>();
             publicValues.AddRange(pairs.Select(p => p.Entity));
-            foreach (var other in _lab.Config.State.Keys.Values.Where(k => k.Source is SqlSource && k.Name != key.Name && k.Per == key.Per && _lab.Config.Authority.Resolve(k.Name).Visibility is not (Visibility.Owner or Visibility.None)))
+            foreach (var other in _platform.Config.State.Keys.Values.Where(k => k.Source is SqlSource && k.Name != key.Name && k.Per == key.Per && _platform.Config.Authority.Resolve(k.Name).Visibility is not (Visibility.Owner or Visibility.None)))
             {
-                var otherRows = await _lab.QueryAsync(((SqlSource)other.Source).Sql, cancellationToken).ConfigureAwait(false);
+                var otherRows = await _platform.Foundation.QueryAsync(((SqlSource)other.Source).Sql, cancellationToken).ConfigureAwait(false);
                 publicValues.AddRange((otherRows["rows"] as JsonArray ?? []).OfType<JsonArray>().Select(r => r.Count > 1 ? r[1]?.ToString() : null).OfType<string>());
             }
 
@@ -141,7 +141,7 @@ public sealed class SecurityProber
         var findings = new List<Finding>();
         var results = new JsonArray();
         var scenario = Scenario.Load(path);
-        var security = _lab.Config.Security;
+        var security = _platform.Config.Security;
         var payloads = new List<(string Kind, string Marker, string Payload)>();
         if (security?.XssMarkers ?? true)
         {
@@ -162,21 +162,21 @@ public sealed class SecurityProber
 
         foreach (var (kind, marker, payload) in payloads)
         {
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var schemaBefore = await SchemaAsync(cancellationToken).ConfigureAwait(false);
-            var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
-            var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
+            var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
+            var runner = new ScenarioRunner(_platform, _run, _log);
             runner.Variables["payload"] = JsonValue.Create(payload);
             runner.Variables["marker"] = JsonValue.Create(marker);
             var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
-            await _lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
             var entry = new JsonObject { ["kind"] = kind, ["payload"] = payload, ["marker"] = marker, ["scenario_ok"] = result.Ok, ["scenario_error"] = result.Error };
             var stored = await StoredAsync(payload, cancellationToken).ConfigureAwait(false);
             entry["stored_verbatim_in"] = new JsonArray(stored.Select(s => (JsonNode?)JsonValue.Create(s)).ToArray());
             if (kind == "xss")
             {
                 var pages = runner.Variables.TryGetValue("pages", out var p) && p is JsonArray list ? list.Select(n => n?.ToString() ?? "victim").ToList() : ["victim"];
-                var browser = await _lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
+                var browser = await _platform.Foundation.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
                 var pageResults = new JsonArray();
                 foreach (var page in pages)
                 {
@@ -222,7 +222,7 @@ public sealed class SecurityProber
                     findings.Add(Finding.Create("security_prober", "sql_injection_schema", Severity.Critical, 1, "sqli", $"SQL の断片を入力すると、DB の構造が変わりました（入力：{payload}）", null, [new Evidence("試した記録", InputsFile)], "sqli-schema"));
                 }
 
-                var logs = await new LogJudge().JudgeAsync(new JudgeContext(_lab.Platform(), _run, baseline), cancellationToken).ConfigureAwait(false);
+                var logs = await new LogJudge().JudgeAsync(new JudgeContext(_platform, _run, baseline), cancellationToken).ConfigureAwait(false);
                 var sqlErrors = logs.Findings.Where(f => (f.Detail ?? f.Summary).Contains("SQL", StringComparison.OrdinalIgnoreCase) || (f.Detail ?? f.Summary).Contains("syntax", StringComparison.OrdinalIgnoreCase)).ToList();
                 entry["sql_errors_in_log"] = sqlErrors.Count;
                 if (sqlErrors.Count > 0)
@@ -255,14 +255,14 @@ public sealed class SecurityProber
             return [NotPrepared("席の乗っ取りの検査", "hijack.yaml")];
         }
 
-        await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
 
-        // 作り替えの間だけ：この検査はまだいままでの記録（events.jsonl）を読むので、起点もいままでの記録の通し番号で取る
-        var legacyStart = _lab.Records.Activity().LastSeq;
-        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
+        // 起点：この検査のシナリオより後の事実だけを見る
+        var start = Send.Cursor(_platform.Driver);
+        var runner = new ScenarioRunner(_platform, _run, _log);
         var result = await runner.RunAsync(Scenario.Load(path), cancellationToken).ConfigureAwait(false);
-        await _lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         _run.WriteJson(HijackScenarioFile, JsonNode.Parse(Json.SerializeCompact(result)));
         var findings = new List<Finding>();
         if (!runner.Variables.TryGetValue("hijack", out var node) || node is not JsonObject hijack)
@@ -272,39 +272,24 @@ public sealed class SecurityProber
 
         var victim = hijack["victim"]?.ToString() ?? string.Empty;
         var attacker = hijack["attacker"]?.ToString() ?? string.Empty;
-        var attackStart = runner.Variables.TryGetValue("attack_start_seq", out var s) && s is JsonValue sv && sv.TryGetValue<long>(out var seq) ? seq : legacyStart;
-        var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-        var attackerAgent = await _lab.AttackerAsync(1, cancellationToken).ConfigureAwait(false);
-        async Task<string?> SocketOf(string user)
-        {
-            // 利用者は、利用者側のクライアントか攻撃役のコンテナのどちらかにいる
-            foreach (var agent in new[] { client, attackerAgent })
-            {
-                try
-                {
-                    var info = await agent.CallObjectAsync("user.info", new JsonObject { ["user"] = user }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-                    return info["socket_id"]?.GetValue<string>();
-                }
-                catch (CustosException)
-                {
-                }
-            }
+        var attackStart = runner.Variables.TryGetValue("attack_start_seq", out var s) && s is JsonValue sv && sv.TryGetValue<long>(out var seq) ? seq : start;
+        var facts = _platform.Driver.Facts(0);
+        var appIds = facts.AppIds();
 
-            return null;
-        }
-
-        var victimSocket = await SocketOf(victim).ConfigureAwait(false);
-        var attackerSocket = await SocketOf(attacker).ConfigureAwait(false);
-        var socketIds = _lab.Records.SocketIds();
-        string? Recipient(RecordEntry entry) => entry.Sid != null && socketIds.TryGetValue(entry.Sid, out var id) ? id : null;
+        // 利用者の接続（アプリが付けた識別子）：その利用者として最後に開いた接続
+        string? SocketOf(string user) => facts.OfType<ConnectionFact>().LastOrDefault(c => c.Event == ConnectionEvent.Opened && c.User == user && c.AppId != null)?.AppId;
+        var victimSocket = SocketOf(victim);
+        var attackerSocket = SocketOf(attacker);
+        string? Recipient(MessageFact message) => appIds.TryGetValue(message.Connection, out var id) ? id : null;
+        var messages = facts.Messages().Where(m => m.Seq > attackStart && m.IsNamed()).ToList();
 
         // 被害者あての状態（本人にだけ送ってよいキー）の値を、攻撃役が受け取ったか
-        var ownerKeys = _lab.Config.State.Keys.Values.Where(k => k.Source is SocketSource && _lab.Config.Authority.Resolve(k.Name).Visibility == Visibility.Owner).ToList();
+        var ownerKeys = _platform.Config.State.Keys.Values.Where(k => k.Source is SocketSource && _platform.Config.Authority.Resolve(k.Name).Visibility == Visibility.Owner).ToList();
         var turnKey = hijack["turn_key"]?.ToString();
         var evidence = new JsonObject { ["victim"] = victim, ["attacker"] = attacker, ["victim_socket"] = victimSocket, ["attacker_socket"] = attackerSocket, ["scenario_ok"] = result.Ok };
-        if (turnKey != null && _lab.Config.State.Keys.TryGetValue(turnKey, out var turn) && turn.Source is SocketSource turnSource)
+        if (turnKey != null && _platform.Config.State.Keys.TryGetValue(turnKey, out var turn) && turn.Source is SocketSource turnSource)
         {
-            var entries = _lab.Records.Read(attackStart).Where(e => e.Kind == "eio" && e.Dir == "s2c" && e.Sio == "event" && e.EventName != null && turnSource.Events.Contains(e.EventName)).ToList();
+            var entries = messages.Where(m => m.Direction == MessageDirection.FromApp && turnSource.Events.Contains(m.Name ?? string.Empty)).ToList();
             var victimTurns = entries.Where(e => Recipient(e) == victimSocket).Select(e => Value(e, turnSource.Path)).OfType<string>().ToHashSet(StringComparer.Ordinal);
             var stolen = entries.Where(e => Recipient(e) == attackerSocket && Value(e, turnSource.Path) is { } v && victimTurns.Contains(v)).ToList();
             evidence["victim_turn_numbers"] = new JsonArray(victimTurns.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray());
@@ -317,10 +302,10 @@ public sealed class SecurityProber
 
         // 被害者が何も送っていないのに、被害者の手が進んだか（被害者として手を打てた）
         var playedKey = hijack["played_key"]?.ToString();
-        var replyEvent = BotProtocolLoader.Load(_lab.Workspace)["reply_event"]?.ToString();
-        if (playedKey != null && _lab.Config.State.Keys.TryGetValue(playedKey, out var played) && played.Source is SocketSource playedSource && replyEvent != null)
+        var replyEvent = BotProtocolLoader.Load(_platform.Workspace)["reply_event"]?.ToString();
+        if (playedKey != null && _platform.Config.State.Keys.TryGetValue(playedKey, out var played) && played.Source is SocketSource playedSource && replyEvent != null)
         {
-            var victimFrames = _lab.Records.Read(attackStart).Where(e => e.Kind == "eio" && e.Sio == "event").ToList();
+            var victimFrames = messages;
             var lengths = new List<(long Seq, int Length)>();
             var victimReplies = new List<long>();
             foreach (var entry in victimFrames)
@@ -330,11 +315,11 @@ public sealed class SecurityProber
                     continue;
                 }
 
-                if (entry.Dir == "c2s" && entry.EventName == replyEvent)
+                if (entry.Direction == MessageDirection.ToApp && entry.Name == replyEvent)
                 {
                     victimReplies.Add(entry.Seq);
                 }
-                else if (entry.Dir == "s2c" && entry.EventName != null && playedSource.Events.Contains(entry.EventName) && Node(entry, playedSource.Path) is JsonArray list)
+                else if (entry.Direction == MessageDirection.FromApp && entry.Name != null && playedSource.Events.Contains(entry.Name) && Node(entry, playedSource.Path) is JsonArray list)
                 {
                     lengths.Add((entry.Seq, list.Count));
                 }
@@ -357,34 +342,34 @@ public sealed class SecurityProber
         }
 
         // 秘密の値が攻撃役に届いていないか（汎用の判定器）
-        var leaks = await new SecretLeakJudge().JudgeAsync(new JudgeContext(_lab.Platform(), _run, baseline), cancellationToken).ConfigureAwait(false);
+        var leaks = await new SecretLeakJudge().JudgeAsync(new JudgeContext(_platform, _run, baseline), cancellationToken).ConfigureAwait(false);
         findings.AddRange(leaks.Findings);
         _run.WriteJson(HijackFile, evidence);
         _log($"席の乗っ取り：シナリオ {(result.Ok ? "完了" : "途中で失敗：" + result.Error)}、問題 {findings.Count} 件");
         return findings;
     }
 
-    private static string? Value(RecordEntry entry, string path) => Node(entry, path)?.ToJsonString();
+    private static string? Value(MessageFact message, string path) => Node(message, path)?.ToJsonString();
 
-    private static JsonNode? Node(RecordEntry entry, string path)
+    private static JsonNode? Node(MessageFact message, string path)
     {
-        var first = entry.Args is JsonArray args && args.Count > 0 ? args[0] : null;
+        var first = message.Payload is JsonArray args && args.Count > 0 ? args[0] : null;
         var selected = Json.SelectPath(first, path);
         return selected.Count > 0 ? selected[0] : null;
     }
 
     private async Task<string> SchemaAsync(CancellationToken cancellationToken)
     {
-        var result = await _lab.QueryAsync("SELECT type, name, sql FROM sqlite_master ORDER BY type, name", cancellationToken).ConfigureAwait(false);
+        var result = await _platform.Foundation.QueryAsync("SELECT type, name, sql FROM sqlite_master ORDER BY type, name", cancellationToken).ConfigureAwait(false);
         return Hashing.Sha256Hex(result["rows"]?.ToJsonString() ?? string.Empty);
     }
 
     /// <summary>入力がそのまま（データとして）保存された状態キー。</summary>
     private async Task<List<string>> StoredAsync(string payload, CancellationToken cancellationToken)
     {
-        var keys = _lab.Config.State.Keys.Values.Where(k => k.Source is SqlSource && k.Type == StateType.Text).ToList();
+        var keys = _platform.Config.State.Keys.Values.Where(k => k.Source is SqlSource && k.Type == StateType.Text).ToList();
         var stored = new List<string>();
-        var values = await new StateReader(_lab.Platform()).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
+        var values = await new StateReader(_platform).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
         foreach (var value in values)
         {
             if (value.Values.Any(v => v.Value?.ToString() == payload))
@@ -396,7 +381,8 @@ public sealed class SecurityProber
         return stored;
     }
 
-    private static string JsJsonString(string text) => JsJson.Stringify(JsonValue.Create(text));
+    /// <summary>JavaScript の文字列の書き方（JSON.stringify と同じ）。</summary>
+    private static string JsJsonString(string text) => FactJson.Quote(text);
 
     private static readonly string[] XssTemplates =
     [

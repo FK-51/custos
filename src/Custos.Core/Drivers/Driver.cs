@@ -45,6 +45,13 @@ public interface IDriver : IAsyncDisposable
     Task<JsonObject> PlayBotAsync(string via, JsonObject request, CancellationToken cancellationToken);
 
     /// <summary>
+    /// プロトコルの決まりに合わない形の入力（ops.raw）。name と payload（引数の配列）を元に、公式のクライアントでは作れない壊れた枠を並べる
+    /// （途中で切れた中身、知らない種類、巨大な番号など）。Mutation は崩し方の名前（所見の場所に使うので、版をまたいで変えない）。
+    /// 中身の文字列（{room} などの置き換え前の値）はそのまま枠に入れる。宣言していなければ空。
+    /// </summary>
+    IReadOnlyList<MalformedInput> MalformedInputs(string name, JsonNode? payload);
+
+    /// <summary>
     /// 事実の列（通し番号が since より後）。呼ばれた時点までの生の記録を、事実にしてから返す。
     /// 生の記録のうち事実にできなかった部分は、必ず <see cref="UnreadableFact"/> として含める。
     /// </summary>
@@ -207,6 +214,9 @@ public sealed record DriverInput(
 
 /// <summary>壊れた形の入力。Text か Base64 のどちらか。</summary>
 public sealed record DriverRawInput(string? Text, string? Base64);
+
+/// <summary>プロトコルの決まりに合わない形の入力と、その崩し方の名前。</summary>
+public sealed record MalformedInput(string Mutation, DriverRawInput Raw);
 
 /// <summary>送った結果。</summary>
 public enum SendStatus

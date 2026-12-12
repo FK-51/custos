@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Core.Foundations;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
@@ -8,9 +9,8 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Scenarios;
 using Custos.Verification.State;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Probes;
+namespace Custos.Verification.Probes;
 
 /// <summary>
 /// 宣言と実態のずれの検査（設計書 第15.3節「サーバー権威の項目」、第15.4節）。
@@ -20,7 +20,7 @@ namespace Custos.Web.SocketIO.Probes;
 /// </summary>
 public sealed class AuthorityProber
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
@@ -30,9 +30,9 @@ public sealed class AuthorityProber
     private string AuthorityFile => _authorityFile ??= _run.FreeName("authority-probe.json");
 
     /// <summary>作る。</summary>
-    public AuthorityProber(Lab.Lab lab, Run run, Action<string> log)
+    public AuthorityProber(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -40,7 +40,7 @@ public sealed class AuthorityProber
     /// <summary>実行する。</summary>
     public async Task<IReadOnlyList<Finding>> RunAsync(CancellationToken cancellationToken)
     {
-        var context = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "fuzz", "context.yaml");
+        var context = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "fuzz", "context.yaml");
         if (!File.Exists(context))
         {
             return [Finding.Create("authority_prober", "not_prepared", Severity.Low, 1, "coverage", "宣言と実態のずれの検査の準備（scenarios/fuzz/context.yaml）がありません（未確認）", null, [], "authority")];
@@ -49,10 +49,10 @@ public sealed class AuthorityProber
         // サーバー権威のキーと、偽の値（型ごとに目印になる値）
         var fakes = new Dictionary<string, (StateKey Key, JsonNode Fake)>(StringComparer.Ordinal);
         var index = 0;
-        foreach (var key in _lab.Config.State.Keys.Values.Where(k => k.Source is SqlSource or SocketSource))
+        foreach (var key in _platform.Config.State.Keys.Values.Where(k => k.Source is SqlSource or SocketSource))
         {
             // 真偽の値は、偽の値と本物の値を見分けられないので除く
-            if (_lab.Config.Authority.Resolve(key.Name).Authority != Authority.Server || key.Type == StateType.Bool)
+            if (_platform.Config.Authority.Resolve(key.Name).Authority != Authority.Server || key.Type == StateType.Bool)
             {
                 continue;
             }
@@ -70,14 +70,14 @@ public sealed class AuthorityProber
             return [];
         }
 
-        var templates = FuzzTemplates.Load(_lab.Workspace);
-        var events = _lab.Config.Authority.Inputs.Values.Where(i => i.Kind == "event").Select(i => i.Target).Distinct(StringComparer.Ordinal).ToList();
+        var templates = FuzzTemplates.Load(_platform.Workspace);
+        var events = _platform.Config.Authority.Inputs.Values.Where(i => i.Kind == "event").Select(i => i.Target).Distinct(StringComparer.Ordinal).ToList();
         var findings = new List<Finding>();
         var rows = new JsonArray();
         foreach (var name in events)
         {
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
+            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            var runner = new ScenarioRunner(_platform, _run, _log);
             var prepared = await runner.RunAsync(Scenario.Load(context), cancellationToken).ConfigureAwait(false);
             if (!prepared.Ok)
             {
@@ -99,10 +99,9 @@ public sealed class AuthorityProber
                 filled.Insert(0, payload);
             }
 
-            var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
             try
             {
-                await client.CallAsync("user.emit", new JsonObject { ["user"] = sender, ["event"] = name, ["args"] = filled, ["ack"] = false }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+                await Send.EventAsync(_platform.Driver, sender, name, filled, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception e) when (e is CustosException or TimeoutException)
             {
@@ -110,8 +109,8 @@ public sealed class AuthorityProber
                 continue;
             }
 
-            await _lab.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            var state = await new StateReader(_lab.Platform()).ReadAsync(fakes.Values.Select(f => f.Key).DistinctBy(k => k.Name).ToList(), null, "main", cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            var state = await new StateReader(_platform).ReadAsync(fakes.Values.Select(f => f.Key).DistinctBy(k => k.Name).ToList(), null, "main", cancellationToken).ConfigureAwait(false);
             var accepted = new List<string>();
             foreach (var result in state)
             {

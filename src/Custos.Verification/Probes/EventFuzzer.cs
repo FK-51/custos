@@ -2,16 +2,17 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Core.Foundations;
 using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Drivers.WebSocketIO.Wire;
+using Custos.Core.Drivers;
+using Custos.Core.Facts;
 using Custos.Verification.Judges;
 using Custos.Verification.Scenarios;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Probes;
+namespace Custos.Verification.Probes;
 
 /// <summary>ファジングの1件（再現できるよう、送ったものをそのまま残す）。</summary>
 public sealed record FuzzCase(int Index, string Event, string Mutation, string Sender, JsonArray? Args, string? RawFrame);
@@ -24,20 +25,20 @@ public sealed record FuzzCase(int Index, string Event, string Mutation, string S
 /// - 極端な値（負の数、巨大な数、非常に長い文字列、深い入れ子）
 /// - __proto__ など、オブジェクトの原型を書き換える名前の項目
 /// - 同じイベントを連続して送る、順序を入れ替える
-/// - 公式のクライアントでは作れない、崩れたパケット（生のクライアント）
+/// - 公式のクライアントでは作れない、崩れたパケット（ドライバが作る、プロトコルの決まりに合わない形。ops.raw）
 /// </summary>
 public sealed class EventFuzzer
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
     private readonly Random _random;
     private JsonObject? _headers;
 
     /// <summary>作る。</summary>
-    public EventFuzzer(Lab.Lab lab, Run run, int seed, Action<string> log)
+    public EventFuzzer(IPlatform platform, Run run, int seed, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
         _random = new Random(seed);
@@ -49,8 +50,8 @@ public sealed class EventFuzzer
     /// </summary>
     public async Task<IReadOnlyList<Finding>> RunAsync(IReadOnlyList<string> events, int rounds, CancellationToken cancellationToken)
     {
-        var templates = FuzzTemplates.Load(_lab.Workspace);
-        var targets = _lab.Config.Authority.Inputs.Values.Where(i => i.Kind == "event").Select(i => i.Target).ToList();
+        var templates = FuzzTemplates.Load(_platform.Workspace);
+        var targets = _platform.Config.Authority.Inputs.Values.Where(i => i.Kind == "event").Select(i => i.Target).ToList();
         if (events.Count > 0)
         {
             targets = targets.Where(events.Contains).ToList();
@@ -60,9 +61,7 @@ public sealed class EventFuzzer
         var variables = await PrepareAsync(cancellationToken).ConfigureAwait(false);
         var cases = GenerateCases(targets, templates, rounds).ToList();
         _log($"ファジング：{targets.Count} イベント、{cases.Count} 件");
-        var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-        var attacker = await _lab.AttackerAsync(1, cancellationToken).ConfigureAwait(false);
-        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
         var batch = new List<FuzzCase>();
         foreach (var fuzzCase in cases)
         {
@@ -76,7 +75,7 @@ public sealed class EventFuzzer
             batch.Add(filled);
             try
             {
-                await SendAsync(client, attacker, filled, cancellationToken).ConfigureAwait(false);
+                await SendAsync(filled, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception e) when (e is CustosException or TimeoutException)
             {
@@ -90,8 +89,8 @@ public sealed class EventFuzzer
             }
 
             // 25件ごとに判定する（クラッシュ、処理されない例外、ハング）
-            await _lab.SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            var context = new JudgeContext(_lab.Platform(), _run, baseline);
+            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            var context = new JudgeContext(_platform, _run, baseline);
             var reports = await JudgeRunner.RunAsync(context, [new AppHealthJudge(), new LogJudge()], cancellationToken).ConfigureAwait(false);
             var batchFindings = reports.SelectMany(r => r.Findings).Where(f => f.Stage == 1).ToList();
             if (batchFindings.Count > 0)
@@ -121,18 +120,18 @@ public sealed class EventFuzzer
                         }
                     }
 
-                    await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+                    await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
                     variables = await PrepareAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
+                baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
             }
 
             batch.Clear();
         }
 
         // 最後に不変条件も確かめる
-        var final = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), [new InvariantJudge()], cancellationToken).ConfigureAwait(false);
+        var final = await JudgeRunner.RunAsync(new JudgeContext(_platform, _run, baseline), [new InvariantJudge()], cancellationToken).ConfigureAwait(false);
         findings.AddRange(final.SelectMany(r => r.Findings).Select(f => f with { Summary = "ファジングの後：" + f.Summary }));
         return findings;
     }
@@ -140,17 +139,24 @@ public sealed class EventFuzzer
     private const int MaxCulpritSearches = 5;
     private int _culprits;
 
-    private async Task SendAsync(Docker.AgentSession client, Docker.AgentSession attacker, FuzzCase filled, CancellationToken cancellationToken)
+    private async Task SendAsync(FuzzCase filled, CancellationToken cancellationToken)
     {
+        var driver = _platform.Driver;
         if (filled.RawFrame != null)
         {
-            // 崩れたパケットは、毎回つなぎ直した生のクライアントで送る（サーバーが切断しても次に影響しない）
-            await attacker.CallAsync("raw.connect", new JsonObject { ["name"] = "fuzz", ["url"] = _lab.PublicUrl.ToString(), ["headers"] = _headers?.DeepClone(), ["connect_namespace"] = true, ["path"] = _lab.Config.Environment.App.SocketIoPath }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-            await attacker.CallAsync("raw.send", new JsonObject { ["name"] = "fuzz", ["text"] = filled.RawFrame }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            // 崩れたパケットは、毎回つなぎ直した生の接続で送る（サーバーが切断しても次に影響しない）
+            var fuzz = new DriverUser("fuzz", DriverUser.Attacker);
+            var headers = _headers?.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value is JsonValue v && v.TryGetValue<string>(out var text) ? text : p.Value?.ToJsonString() ?? string.Empty, StringComparer.Ordinal);
+            await driver.OpenAsync(fuzz, new OpenOptions(Headers: headers, Raw: true), cancellationToken).ConfigureAwait(false);
+            var sent = await driver.SendAsync(fuzz, new DriverInput(MessageChannel.Frame, null, null, Raw: new DriverRawInput(filled.RawFrame, null)), cancellationToken).ConfigureAwait(false);
+            if (sent.Status != SendStatus.Sent)
+            {
+                throw new CustosException("崩れたパケットを送れません：" + sent.Reason);
+            }
         }
         else
         {
-            await client.CallAsync("user.emit", new JsonObject { ["user"] = filled.Sender, ["event"] = filled.Event, ["args"] = filled.Args?.DeepClone() ?? new JsonArray(), ["ack"] = false }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await Send.EventAsync(driver, filled.Sender, filled.Event, filled.Args ?? [], cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -160,7 +166,7 @@ public sealed class EventFuzzer
         _log($"アプリが落ちたので、直前の {batch.Count} 件を1件ずつ送り直して、原因の入力を探します");
         foreach (var candidate in batch)
         {
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var variables = await PrepareAsync(cancellationToken).ConfigureAwait(false);
             // 準備し直したので、元の（値を埋める前の）ひな形から、新しい部屋や利用者で埋め直す
             var original = originals[candidate.Index];
@@ -170,19 +176,17 @@ public sealed class EventFuzzer
                 Args = (JsonArray?)Scenario.Substitute(original.Args, variables),
                 RawFrame = original.RawFrame == null ? null : Scenario.Substitute(JsonValue.Create(original.RawFrame), variables)?.GetValue<string>(),
             };
-            var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-            var attacker = await _lab.AttackerAsync(1, cancellationToken).ConfigureAwait(false);
             try
             {
-                await SendAsync(client, attacker, replay, cancellationToken).ConfigureAwait(false);
+                await SendAsync(replay, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception e) when (e is CustosException or TimeoutException)
             {
             }
 
             await Task.Delay(800, cancellationToken).ConfigureAwait(false);
-            var state = await _lab.ContainerStateAsync(Lab.Containers.App(_lab.Project), cancellationToken).ConfigureAwait(false);
-            if (state["running"]?.GetValue<bool>() != true)
+            var state = await _platform.Foundation.AppStateAsync(cancellationToken).ConfigureAwait(false);
+            if (!state.Running)
             {
                 _log($"原因の入力：{candidate.Event}（{candidate.Mutation}）");
                 return candidate;
@@ -196,8 +200,8 @@ public sealed class EventFuzzer
 
     private async Task<Dictionary<string, JsonNode?>> PrepareAsync(CancellationToken cancellationToken)
     {
-        var path = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "fuzz", "context.yaml");
-        var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
+        var path = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "fuzz", "context.yaml");
+        var runner = new ScenarioRunner(_platform, _run, _log);
         if (File.Exists(path))
         {
             var result = await runner.RunAsync(Scenario.Load(path), cancellationToken).ConfigureAwait(false);
@@ -212,7 +216,7 @@ public sealed class EventFuzzer
         return runner.Variables.ToDictionary(p => p.Key, p => p.Value?.DeepClone(), StringComparer.Ordinal);
     }
 
-    /// <summary>崩した値の一覧を作る（シードで決まる）。</summary>
+    /// <summary>崩した値の一覧を作る（シードで決まる）。崩れたパケットは、ドライバが壊れた形を出せるとき（ops.raw）だけ。</summary>
     public IEnumerable<FuzzCase> GenerateCases(IReadOnlyList<string> events, IReadOnlyDictionary<string, JsonArray> templates, int rounds)
     {
         ArgumentNullException.ThrowIfNull(events);
@@ -230,10 +234,10 @@ public sealed class EventFuzzer
                 }
             }
 
-            // 崩れたパケット（生のクライアント。公式のクライアントでは作れない）
-            foreach (var (mutation, frame) in RawMutations(name, template))
+            // 崩れたパケット（ドライバが作る。公式のクライアントでは作れない）
+            foreach (var malformed in _platform.Driver.MalformedInputs(name, template))
             {
-                yield return new FuzzCase(index++, name, mutation, "raw", null, frame);
+                yield return new FuzzCase(index++, name, malformed.Mutation, "raw", null, malformed.Raw.Text);
             }
 
             // 同じイベントを連続して送る
@@ -313,24 +317,6 @@ public sealed class EventFuzzer
         yield return ("control_chars", "a\u0000b\u001bc‮");
         yield return ("sql_fragment", "' OR '1'='1'; DROP TABLE \"Room\"; --");
         yield return ("script", "<img src=x onerror=alert(1)>");
-    }
-
-    private static IEnumerable<(string Mutation, string Frame)> RawMutations(string name, JsonArray template)
-    {
-        var json = JsJson.Stringify(template.Count > 0 ? template[0] : null);
-        var escapedName = JsJson.Stringify(JsonValue.Create(name));
-        yield return ("raw_truncated_json", $"42[{escapedName},{json[..Math.Max(1, json.Length / 2)]}");
-        yield return ("raw_object_payload", "42{\"a\":1}");
-        yield return ("raw_reserved_event", "42[\"disconnect\"]");
-        yield return ("raw_numeric_event_name", "42[1,2,3]");
-        yield return ("raw_huge_ack_id", $"4299999999999999999999[{escapedName},{json}]");
-        yield return ("raw_binary_without_attachment", $"451-[{escapedName},{{\"_placeholder\":true,\"num\":0}}]");
-        yield return ("raw_placeholder_out_of_range", $"451-[{escapedName},{{\"_placeholder\":true,\"num\":99}}]");
-        yield return ("raw_unknown_namespace", $"42/admin,[{escapedName},{json}]");
-        yield return ("raw_unknown_packet_type", "49");
-        yield return ("raw_deep_nesting", $"42[{escapedName},{new string('[', 2000)}{new string(']', 2000)}]");
-        yield return ("raw_huge_payload", $"42[{escapedName},\"{new string('A', 40_000)}\"]");
-        yield return ("raw_engine_noop", "6");
     }
 
     private static JsonNode Nest(int depth)

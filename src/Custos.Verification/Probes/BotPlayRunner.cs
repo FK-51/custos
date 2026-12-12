@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Core.Foundations;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
@@ -8,9 +9,8 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Judges;
 using Custos.Verification.Scenarios;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Probes;
+namespace Custos.Verification.Probes;
 
 /// <summary>1対局の結果。</summary>
 public sealed record BotGameResult(int Game, int Seed, bool ScenarioOk, string? Error, string StopReason, int Moves, double Seconds);
@@ -22,15 +22,15 @@ public sealed record BotGameResult(int Game, int Seed, bool ScenarioOk, string? 
 /// </summary>
 public sealed class BotPlayRunner
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
     private static int _invocations;
 
     /// <summary>作る。</summary>
-    public BotPlayRunner(Lab.Lab lab, Run run, Action<string> log)
+    public BotPlayRunner(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -38,7 +38,7 @@ public sealed class BotPlayRunner
     /// <summary>対局を回して判定する。</summary>
     public async Task<(IReadOnlyList<BotGameResult> Games, IReadOnlyList<Finding> Findings, IReadOnlyList<JudgeReport> Reports)> RunAsync(int games, int seed, bool reset, CancellationToken cancellationToken)
     {
-        var path = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "bot-game.yaml");
+        var path = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "bot-game.yaml");
         if (!File.Exists(path))
         {
             throw new CustosException("1対局のシナリオがありません：scenarios/bot-game.yaml");
@@ -46,11 +46,11 @@ public sealed class BotPlayRunner
 
         if (reset)
         {
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
         }
 
         var scenario = Scenario.Load(path);
-        var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
+        var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
 
         // 同じ実行の中で何度呼んでも、結果のファイルがぶつからないようにする（結果は上書きしない決まり）
         var prefix = "bot/" + Interlocked.Increment(ref _invocations).ToString("D2", CultureInfo.InvariantCulture) + "-";
@@ -59,7 +59,7 @@ public sealed class BotPlayRunner
         for (var game = 1; game <= games; game++)
         {
             var gameSeed = seed + game - 1;
-            var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
+            var runner = new ScenarioRunner(_platform, _run, _log);
             runner.Variables["seed"] = JsonValue.Create(gameSeed);
             runner.Variables["game"] = JsonValue.Create(game);
             var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -91,8 +91,8 @@ public sealed class BotPlayRunner
             }
         }
 
-        await _lab.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        var context = new JudgeContext(_lab.Platform(), _run, baseline);
+        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        var context = new JudgeContext(_platform, _run, baseline);
         var reports = await JudgeRunner.RunAsync(context, JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         findings.AddRange(reports.SelectMany(r => r.Findings));
         _run.WriteText(prefix + "judges.txt", JudgeRunner.Summarize(reports));

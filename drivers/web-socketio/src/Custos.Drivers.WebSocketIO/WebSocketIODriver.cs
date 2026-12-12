@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Custos.Core.Drivers;
 using Custos.Core.Facts;
 using Custos.Core.Util;
+using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.Wire;
 
 namespace Custos.Drivers.WebSocketIO;
@@ -270,6 +271,33 @@ public sealed class WebSocketIODriver : IDriver
     {
         ArgumentNullException.ThrowIfNull(request);
         return await _context.UserAgents.CallAsync(via, "bot.play", request, TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false) as JsonObject ?? [];
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<MalformedInput> MalformedInputs(string name, JsonNode? payload)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+
+        // Socket.IO の EVENT の枠（42[...]）を崩す。JSON は JavaScript の JSON.stringify と同じ形で書く
+        var first = payload is JsonArray args && args.Count > 0 ? args[0] : null;
+        var json = JsJson.Stringify(first);
+        var escapedName = JsJson.Stringify(JsonValue.Create(name));
+        static MalformedInput Text(string mutation, string text) => new(mutation, new DriverRawInput(text, null));
+        return
+        [
+            Text("raw_truncated_json", $"42[{escapedName},{json[..Math.Max(1, json.Length / 2)]}"),
+            Text("raw_object_payload", "42{\"a\":1}"),
+            Text("raw_reserved_event", "42[\"disconnect\"]"),
+            Text("raw_numeric_event_name", "42[1,2,3]"),
+            Text("raw_huge_ack_id", $"4299999999999999999999[{escapedName},{json}]"),
+            Text("raw_binary_without_attachment", $"451-[{escapedName},{{\"_placeholder\":true,\"num\":0}}]"),
+            Text("raw_placeholder_out_of_range", $"451-[{escapedName},{{\"_placeholder\":true,\"num\":99}}]"),
+            Text("raw_unknown_namespace", $"42/admin,[{escapedName},{json}]"),
+            Text("raw_unknown_packet_type", "49"),
+            Text("raw_deep_nesting", $"42[{escapedName},{new string('[', 2000)}{new string(']', 2000)}]"),
+            Text("raw_huge_payload", $"42[{escapedName},\"{new string('A', 40_000)}\"]"),
+            Text("raw_engine_noop", "6"),
+        ];
     }
 
     /// <inheritdoc />

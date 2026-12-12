@@ -9,7 +9,7 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Judges;
-using Custos.Web.SocketIO.Probes;
+using Custos.Verification.Probes;
 using Custos.Verification.Scenarios;
 using Custos.Web.SocketIO.Adapter;
 
@@ -359,7 +359,7 @@ public sealed class LoopRunner
             }
 
             // 段階1の機械判定（ボットの対局）
-            var (_, machine, _) = await new BotPlayRunner(_lab, _run, _log).RunAsync(1, iteration, true, cancellationToken).ConfigureAwait(false);
+            var (_, machine, _) = await new BotPlayRunner(_lab.Platform(), _run, _log).RunAsync(1, iteration, true, cancellationToken).ConfigureAwait(false);
             var machineRegistered = register(machine, $"custos-bot@{FrameworkInfo.Version}");
             var newBugs = registered.Concat(machineRegistered).Where(r => r.Created).Select(r => r.BugId).Distinct(StringComparer.Ordinal).ToList();
 
