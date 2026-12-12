@@ -68,7 +68,20 @@
 
 ## 3. 作り直しの確認（タスク11）
 
-（実行の後に書く）
+**AI による作り直しは行っていない。** 仕組みを作り、代役（AI なし）で手順を確かめるところまで。
+
+- 理由：作業した手元の機械に、作成役のサンドボックスへ渡す AI の資格情報（Claude のログインの資格情報のファイル、`CLAUDE_CODE_OAUTH_TOKEN`、API キー）がない。
+  あわせて、作り直しはドライバの契約と見える題材をモデルの API に送り、何回も回すので、費用と外への送信について人間の判断を先にもらう（作業指示書 第7章でも、タスク11の後に人間の確認がある）。
+- 作った仕組み（`custos adapter author`。手順は `docs/usage.md` の「ドライバを書かせる」）：
+  1. アダプタ作成役の作業場所を作る（契約と事実の文書、契約の C#、見える題材、見える題材での結果。`--from-scratch` ならドライバの場所は空）。指示のファイルは写さない。
+  2. 作成役のサンドボックス（作業場所だけをマウント、出口はモデルの API だけ）で、kit/agents.yaml の adapter_author を動かす。
+  3. 役が書いたドライバを、フレームワークの複製（git worktree）に入れてビルドする。ビルドの誤りは `feedback/build.txt` で役に返す。
+  4. ビルドできたら、見える題材だけでキットを回し（`--set visible`）、記録を `results/` で役に返す。合格するか、決めた回数で終わる。
+- 代役での確かめ（手順が回ること）：
+  - `--from-scratch`：空のドライバでビルドが失敗し、誤りを役に返す形で1回目が終わった。
+  - いまのドライバの複製：（結果は下の 2.5 の後に書く）
+- 実際に作り直すときのコマンド：`CUSTOS_CLAUDE_CREDENTIALS=<資格情報のファイル> custos adapter author --driver web-socketio --agent config --from-scratch --rounds 10 --data-dir <dir>`。
+  合格したら、人間が `custos adapter verify --set all` と `custos selftest` を回す（タスク11 の3、4）。
 
 ## 4. web-http の試行（タスク12）
 
