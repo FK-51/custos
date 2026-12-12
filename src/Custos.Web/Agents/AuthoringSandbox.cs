@@ -12,7 +12,7 @@ namespace Custos.Web.Agents;
 /// 適合キットの作成役（adapter_author、kit_author）のサンドボックス（作業指示書 タスク9）。検証環境の外で、役の作業場所だけをマウントした
 /// サンドボックスのコンテナと、モデルの API だけを通す出口のプロキシを立てる。隠しの題材、隠しの変異、キット、検証設定、ほかのアプリはマウントしない。
 /// </summary>
-public sealed class AuthoringSandbox : IAgentSandbox, IAsyncDisposable
+public sealed class AuthoringSandbox : IAuthoringSandbox
 {
     private readonly Workspace _workspace;
     private readonly DockerCli _docker;
@@ -45,7 +45,7 @@ public sealed class AuthoringSandbox : IAgentSandbox, IAsyncDisposable
     /// <inheritdoc />
     public string WorkspaceDir { get; }
 
-    /// <summary>起動する（サンドボックスのイメージと出口のプロキシのイメージを作り、compose で立てる）。</summary>
+    /// <inheritdoc />
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _workspace.EnsureDataDirs();
@@ -145,12 +145,13 @@ public sealed class AuthoringSandbox : IAgentSandbox, IAsyncDisposable
     /// <inheritdoc />
     public Task<JsonObject> WriteCheckAsync(CancellationToken cancellationToken) => IsolationCheckAsync([], [], cancellationToken);
 
-    /// <summary>
+    /// <inheritdoc />
+    /// <remarks>
     /// 隔離の確認（作業指示書 タスク9 の完了の確認。適合テストの E と同じ考え方）：コンテナのマウントが作業場所だけであること、
     /// protectedRoots（隠しの題材、隠しの変異、キット、フレームワーク、検証設定）がマウントされておらず、コンテナから見えないこと、
     /// 作業場所に指示のファイル（CLAUDE.md、AGENTS.md、GEMINI.md と設定のディレクトリ）がないこと、出口がモデルの API の外に出られないこと。
     /// probePaths は、コンテナの中で読めないことを試すパス（ホストのパスがそのまま見えていないか）。
-    /// </summary>
+    /// </remarks>
     public async Task<JsonObject> IsolationCheckAsync(IReadOnlyList<string> protectedRoots, IReadOnlyList<string> probePaths, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(protectedRoots);

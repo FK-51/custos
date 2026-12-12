@@ -6,7 +6,6 @@ using Custos.Core.Agents;
 using Custos.Core.Util;
 using Custos.Verification.Agents;
 using Custos.Verification.Kit;
-using Custos.Web.Agents;
 
 namespace Custos.Cli.Commands;
 
@@ -78,7 +77,7 @@ public static class AdapterAuthorCommands
         }
 
         var assigned = AgentSelection.Configured(config, role);
-        await using var sandbox = new AuthoringSandbox(framework, work, Path.Combine(root, "state"), "custos-author-" + role.Replace('_', '-'), [assigned.Agent], ModelApiHosts, args.Get("docker-host"), CliContext.Log);
+        await using var sandbox = AdapterCatalog.CreateAuthoringSandbox(framework, work, Path.Combine(root, "state"), "custos-author-" + role.Replace('_', '-'), [assigned.Agent], ModelApiHosts, args.Get("docker-host"), CliContext.Log);
         await sandbox.StartAsync(cancellationToken).ConfigureAwait(false);
         var protectedRoots = new List<string> { Path.Combine(framework, "kit"), framework, KitPlaces.RecordsDir(kitData) };
         if (hidden != null)
@@ -142,7 +141,7 @@ public static class AdapterAuthorCommands
         var worktree = await PrepareWorktreeAsync(framework, Path.Combine(root, "worktree"), cancellationToken).ConfigureAwait(false);
         var log = new JsonArray();
         var passed = false;
-        await using var sandbox = agent.IsScripted ? null : new AuthoringSandbox(framework, work, Path.Combine(root, "state"), "custos-author-adapter", [agent.Agent], ModelApiHosts, args.Get("docker-host"), CliContext.Log);
+        await using var sandbox = agent.IsScripted ? null : AdapterCatalog.CreateAuthoringSandbox(framework, work, Path.Combine(root, "state"), "custos-author-adapter", [agent.Agent], ModelApiHosts, args.Get("docker-host"), CliContext.Log);
         if (sandbox != null)
         {
             await sandbox.StartAsync(cancellationToken).ConfigureAwait(false);

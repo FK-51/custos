@@ -291,6 +291,19 @@ public interface IAgentSandbox
 /// サンドボックスで動かすコマンド。User は利用者（<see cref="IAgentSandbox.UserAsync"/>）、Environment は環境変数（"名前" なら秘密から渡す、"名前=値" ならその値）、
 /// WorkingDirectory は中での作業の場所、Arguments はコマンドと引数。Egress なら出口のプロキシを通す。Input なら標準入力を渡す。
 /// </summary>
+/// <summary>
+/// 適合キットの作成役のサンドボックス（検証環境の外に立てる。作業場所だけをマウントし、出口はモデルの API だけ）。
+/// 実装は基盤（Web 群は Custos.Web.Agents.AuthoringSandbox）。
+/// </summary>
+public interface IAuthoringSandbox : IAgentSandbox, IAsyncDisposable
+{
+    /// <summary>起動する。</summary>
+    Task StartAsync(CancellationToken cancellationToken);
+
+    /// <summary>隔離の確認（マウント、守る場所が見えないこと、作業場所の指示のファイル、出口）。結果の ok と problems。</summary>
+    Task<System.Text.Json.Nodes.JsonObject> IsolationCheckAsync(IReadOnlyList<string> protectedRoots, IReadOnlyList<string> probePaths, CancellationToken cancellationToken);
+}
+
 public sealed record SandboxCommand(string? User, IReadOnlyList<string> Environment, string? WorkingDirectory, IReadOnlyList<string> Arguments, bool Egress, bool Input)
 {
     /// <summary>サンドボックスの中の、作業用の複製の場所。</summary>
