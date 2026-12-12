@@ -8,6 +8,8 @@ using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO;
 using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Verification.Judges;
+using Custos.Verification.Scenarios;
+using Custos.Core.Scenarios;
 using Custos.Web.Records;
 using Custos.Web.SocketIO.Adapter;
 
@@ -115,6 +117,52 @@ public sealed class FactsJudgingTests
     }
 
     /// <summary>判定器に渡す、基盤とドライバ（基盤は空）。</summary>
+    [Fact]
+    public async Task WhoseTurnStillSeesTheChoiceThatAWaitAlreadyRead()
+    {
+        // 局面の準備（two-players-start.yaml）と同じ流れ：二人が準備完了を送り、wait で alice の選択の要求を読んだ後に whose_turn を呼ぶ
+        var t = new DriverInterpreterTests.Traffic();
+        const string Polling = "/socket.io/?EIO=4&transport=polling";
+        var a = t.Open("10.0.0.2");
+        t.Get(a, Polling + "&t=1", "0{\"sid\":\"A1\",\"upgrades\":[],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":1000000}");
+        t.Post(a, Polling + "&sid=A1", "40");
+        t.Get(a, Polling + "&sid=A1", "40{\"sid\":\"sock-a\"}");
+        var b = t.Open("10.0.0.3");
+        t.Get(b, Polling + "&t=2", "0{\"sid\":\"B1\",\"upgrades\":[],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":1000000}");
+        t.Post(b, Polling + "&sid=B1", "40");
+        t.Get(b, Polling + "&sid=B1", "40{\"sid\":\"sock-b\"}");
+        t.Post(a, Polling + "&sid=A1", "42[\"ready\",{\"roomId\":\"r\"}]");
+        t.Post(b, Polling + "&sid=B1", "42[\"ready\",{\"roomId\":\"r\"}]");
+        t.Get(a, Polling + "&sid=A1", "42[\"yourTurn\",{\"choices\":[1,2]}]");
+        t.Get(b, Polling + "&sid=B1", "42[\"anotherTurn\",{}]");
+        var dir = Path.Combine(Path.GetTempPath(), "custos-facts-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "driver"));
+            File.WriteAllText(Path.Combine(dir, "driver", "users.jsonl"), "{\"app_id\":\"sock-a\",\"user\":\"alice\",\"via\":\"honest\"}\n{\"app_id\":\"sock-b\",\"user\":\"bob\",\"via\":\"honest\"}\n");
+            Directory.CreateDirectory(Path.Combine(dir, "verify", "scenarios"));
+            File.WriteAllText(Path.Combine(dir, "verify", "scenarios", "bot.yaml"), "choice_event: yourTurn\n");
+            var scenarioPath = Path.Combine(dir, "turn.yaml");
+            File.WriteAllText(scenarioPath, """
+                version: 1
+                name: turn
+                steps:
+                  - wait: { user: alice, event: yourTurn, timeout_ms: 1000 }
+                  - whose_turn: { users: [alice, bob], timeout_ms: 1000 }
+                """);
+            await using var driver = new WebSocketIODriver(DriverInterpreterTests.Context(t, dir));
+            var runner = new ScenarioRunner(new FakePlatform(driver, dir), null, _ => { });
+            var result = await runner.RunAsync(Scenario.Load(scenarioPath), TestContext.Current.CancellationToken);
+            Assert.True(result.Ok, result.Error);
+            Assert.Equal("alice", runner.Variables["current"]?.GetValue<string>());
+            Assert.Equal("bob", runner.Variables["other"]?.GetValue<string>());
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private sealed class FakePlatform(IDriver driver, string dir) : IPlatform
     {
         public IFoundation Foundation { get; } = new EmptyFoundation();

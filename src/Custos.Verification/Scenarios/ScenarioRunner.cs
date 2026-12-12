@@ -25,6 +25,9 @@ public sealed class ScenarioRunner
     private readonly Action<string> _log;
     private readonly Dictionary<string, JsonNode?> _variables = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _cursors = new(StringComparer.Ordinal);
+
+    /// <summary>利用者が接続したときの、最後の事実の通し番号（whose_turn の起点。wait では進めない）。</summary>
+    private readonly Dictionary<string, long> _connectedAt = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _userVia = new(StringComparer.Ordinal);
     private static string? _userAgent;
 
@@ -168,8 +171,11 @@ public sealed class ScenarioRunner
 
                     var url = OptStr(args, "url") is { } given ? new Uri(given) : null;
 
-                    // 届くまで待つ（wait）の起点：この接続より後に届いたものだけを見る（いままでのクライアントの受け取りの記録と同じ）
-                    _cursors[user] = LastFactSeq();
+                    // 届くまで待つ（wait）と whose_turn の起点：リセットの後、この利用者が最初に接続したとき。いままでのクライアントは、利用者ごとの
+                    // 受け取りの記録を最初の接続で作り、つなぎ直しても同じ記録に足していた（リセットの users.clear で消える）
+                    var firstConnect = LastFactSeq();
+                    _cursors.TryAdd(user, firstConnect);
+                    _connectedAt.TryAdd(user, firstConnect);
                     var result = await _platform.Driver.OpenAsync(driverUser, new OpenOptions(Transport: OptStr(args, "transport") ?? DefaultTransport, Headers: ToStrings(headers), Url: url, Timeout: TimeSpan.FromSeconds(15)), cancellationToken).ConfigureAwait(false);
                     if (OptStr(args, "save_socket_id") is { } name)
                     {
@@ -410,6 +416,7 @@ public sealed class ScenarioRunner
                 {
                     var result = await _platform.ResetAsync(OptStr(args, "snapshot") ?? "initial", false, cancellationToken).ConfigureAwait(false);
                     _cursors.Clear();
+                    _connectedAt.Clear();
                     return (result["matches"]?.GetValue<bool>() == true, result.ToJsonString(), result);
                 }
 
@@ -457,8 +464,9 @@ public sealed class ScenarioRunner
                         {
                             UserFor(user, OptStr(args, "via"));
 
-                            // まだ答えていない選択の要求がある人（最後に送った後に、選択の要求が届いている人）。起点は接続したときより後
-                            var from = _cursors.GetValueOrDefault(user);
+                            // まだ答えていない選択の要求がある人（最後に送った後に、選択の要求が届いている人）。起点は接続したとき
+                            // （wait で読み進めた位置ではない。いままでのクライアントの last_emit_seq と同じく、送った後に届いたものはすべて見る）
+                            var from = _connectedAt.GetValueOrDefault(user);
                             var lastEmit = messages.Where(m => m.Seq > from && m.Direction == MessageDirection.ToApp && m.User == user).Select(m => m.Seq).DefaultIfEmpty(from).Max();
                             if (messages.Any(m => m.Seq > lastEmit && m.Direction == MessageDirection.FromApp && m.User == user && m.Name == choiceEvent))
                             {
