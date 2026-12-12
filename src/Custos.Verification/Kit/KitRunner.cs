@@ -615,11 +615,13 @@ public sealed class KitRunner
         {
             // 状態を変えてから（題材の始めのシナリオ：利用者をつなぎ、対局を始める）、リセットする
             await RunScenarioAsync(session, session.Subject.StartScenario, cancellationToken, new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["run"] = JsonValue.Create("reset" + i.ToString(CultureInfo.InvariantCulture)) }).ConfigureAwait(false);
+            var beforeReset = TruthLog.LastSeq(session.TruthPath);
             await platform.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            var after = await StateMarkAsync(session, cancellationToken).ConfigureAwait(false);
-            var mark = TruthLog.LastSeq(session.TruthPath);
             await Task.Delay(1500, cancellationToken).ConfigureAwait(false);
-            var reconnected = TruthLog.Read(session.TruthPath, mark).Count(e => e.Kind == "connect");
+            var after = await StateMarkAsync(session, cancellationToken).ConfigureAwait(false);
+
+            // 以前の利用者のつなぎ直し：リセットで題材が起動し直した後の接続（つなぎ直しはドライバのリセットの中で起きることがあるので、リセットの前から読む）
+            var reconnected = LeftoverConnections(TruthLog.Read(session.TruthPath, beforeReset));
             if (after != initial || reconnected > 0)
             {
                 resetFailures++;
@@ -725,6 +727,18 @@ public sealed class KitRunner
         return new KitCheckResult("control", Name(session.Subject), session.Variant, problems.Count == 0 ? KitCheckResult.Passed : KitCheckResult.Failed,
             problems.Count == 0 ? $"リセット、完了待ち、時計、乱数の種を {trials} 回ずつ試し、すべて期待どおり" : $"問題 {problems.Count} 件",
             problems.Take(50).ToList(), details);
+    }
+
+    /// <summary>
+    /// リセットの間とその後の真実の記録から、以前の利用者のつなぎ直しを数える：題材が起動し直した（最後の start の）後の接続。
+    /// 題材が起動し直さなかったときは、リセットの間の接続をすべて数える（テストから呼ぶ）。
+    /// </summary>
+    public static int LeftoverConnections(IReadOnlyList<TruthEvent> sinceBeforeReset)
+    {
+        ArgumentNullException.ThrowIfNull(sinceBeforeReset);
+        var lastStart = sinceBeforeReset.LastOrDefault(e => e.Kind == "start");
+        var from = lastStart?.Seq ?? 0;
+        return sinceBeforeReset.Count(e => e.Kind == "connect" && e.Seq > from);
     }
 
     private static async Task StartGameAsync(KitSession session, CancellationToken cancellationToken)

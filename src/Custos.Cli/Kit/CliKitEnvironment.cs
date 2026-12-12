@@ -89,15 +89,15 @@ public sealed class CliKitEnvironment : IKitEnvironment
         }
         catch
         {
-            await StopAsync(adapter, null).ConfigureAwait(false);
+            await StopAsync(adapter, null, workspace.BuildDir).ConfigureAwait(false);
             throw;
         }
 
         var started = run;
-        return new KitSession(subject, hole, build, adapter.Platform, Path.Combine(truthDir, "truth.jsonl"), started, () => StopAsync(adapter, started));
+        return new KitSession(subject, hole, build, adapter.Platform, Path.Combine(truthDir, "truth.jsonl"), started, () => StopAsync(adapter, started, workspace.BuildDir));
     }
 
-    private async ValueTask StopAsync(IPlatformAdapter adapter, Run? run)
+    private async ValueTask StopAsync(IPlatformAdapter adapter, Run? run, string? buildDir = null)
     {
         try
         {
@@ -118,6 +118,19 @@ public sealed class CliKitEnvironment : IKitEnvironment
         }
 
         await adapter.DisposeAsync().ConfigureAwait(false);
+
+        // イメージを作る作業場所（部品の発行の出力など）は、イメージができた後は要らない。版の数だけ残すとディスクを使い切る（2026-12-12 に手元の機械が満杯になった）
+        if (buildDir != null && Directory.Exists(buildDir))
+        {
+            try
+            {
+                Directory.Delete(buildDir, recursive: true);
+            }
+            catch (IOException e)
+            {
+                _log("  イメージの作業場所を消せませんでした：" + e.Message);
+            }
+        }
     }
 
     private static void CopyDirectory(string source, string destination)

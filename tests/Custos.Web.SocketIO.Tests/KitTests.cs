@@ -125,6 +125,24 @@ public sealed class KitTests
     }
 
     [Fact]
+    public void LeftoverConnectionsCountOnlyConnectsAfterTheAppRestarted()
+    {
+        // 以前の利用者の切断 → 題材の起動し直し → 以前の利用者がつなぎ直す（ドライバのリセットの中で起きる変異 M9）
+        var events = new List<TruthEvent>
+        {
+            Truth(10, "disconnect", """{"conn":"old"}"""),
+            Truth(11, "start", """{"pid":2}"""),
+            Truth(12, "state", """{"hash":"h"}"""),
+            Truth(13, "connect", """{"conn":"again"}"""),
+            Truth(14, "recv", """{"conn":"again","name":"ready","payload":[{}]}"""),
+        };
+        Assert.Equal(1, KitRunner.LeftoverConnections(events));
+        Assert.Equal(0, KitRunner.LeftoverConnections(events.Take(3).ToList()));
+        // 起動し直す前の接続（リセットの前に残っていたもの）は数えない
+        Assert.Equal(0, KitRunner.LeftoverConnections([Truth(9, "connect", """{"conn":"x"}"""), Truth(11, "start", """{"pid":2}""")]));
+    }
+
+    [Fact]
     public void TruthLogSkipsHalfWrittenLinesAndReadsAfterTheGivenNumber()
     {
         var dir = Directory.CreateTempSubdirectory("custos-kit-");
