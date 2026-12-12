@@ -51,8 +51,9 @@ public static class AdapterCoverage
         }
 
         result["unreadable_state_keys"] = unreadableKeys;
+        // バイト数のしきい値は、アプリから利用者への向きで見る（利用者の側からの大きな壊れた入力は、フレームワークのファジングが送るもので、アプリが受け付けないことが多い）
         var records = result["records_ratio"]?.GetValue<double>() ?? 1;
-        var bytes = result["bytes_ratio"]?.GetValue<double>() ?? 1;
+        var bytes = result["from_app_bytes_ratio"]?.GetValue<double>() ?? 1;
         var below = new JsonArray();
         if (records < thresholds.Records)
         {
@@ -61,7 +62,7 @@ public static class AdapterCoverage
 
         if (bytes < thresholds.Bytes)
         {
-            below.Add($"事実にできたバイト数の割合 {bytes:P1} がしきい値 {thresholds.Bytes:P0} を下回る");
+            below.Add($"アプリから届いたもののうち、事実にできたバイト数の割合 {bytes:P1} がしきい値 {thresholds.Bytes:P0} を下回る");
         }
 
         result["thresholds"] = new JsonObject { ["records"] = thresholds.Records, ["bytes"] = thresholds.Bytes };
@@ -97,15 +98,24 @@ public static class AdapterCoverage
         // 画面の部品（GET で取る HTML、スクリプト、スタイル、画像、フォント）は、どのドライバにとっても送受信ではないので、別に数える
         var content = index.Where(r => r.Bytes > 0 && !StaticAsset(r)).ToList();
         var assets = index.Where(r => r.Bytes > 0 && StaticAsset(r)).ToList();
-        long coveredRecords = 0, coveredBytes = 0, totalBytes = 0;
+        long coveredRecords = 0, coveredBytes = 0, totalBytes = 0, fromAppBytes = 0, fromAppCovered = 0;
         var uncoveredKinds = new Dictionary<string, (long Records, long Bytes)>(StringComparer.Ordinal);
         foreach (var record in content)
         {
             totalBytes += record.Bytes;
+            if (!record.ToApp)
+            {
+                fromAppBytes += record.Bytes;
+            }
+
             if (Covered(record.Seq, ranges))
             {
                 coveredRecords++;
                 coveredBytes += record.Bytes;
+                if (!record.ToApp)
+                {
+                    fromAppCovered += record.Bytes;
+                }
             }
             else
             {
@@ -115,8 +125,11 @@ public static class AdapterCoverage
             }
         }
 
-        var unreadable = facts.OfType<UnreadableFact>()
-            .GroupBy(u => Kind(u.Reason), StringComparer.Ordinal)
+        // 読めなかったもの：アプリから届いたもの（読めなかった事実と、決まりに合わない送受信）。利用者の側から送った壊れた形は、
+        // フレームワーク自身（ファジング、攻撃役）が送ったものなので数えない
+        var unreadable = facts.OfType<UnreadableFact>().Where(u => u.Direction != MessageDirection.ToApp).Select(u => Kind(u.Reason))
+            .Concat(facts.OfType<MessageFact>().Where(m => !m.Valid && m.Direction == MessageDirection.FromApp).Select(m => "決まりに合わない：" + Kind(m.Error)))
+            .GroupBy(k => k, StringComparer.Ordinal)
             .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal)
             .Select(g => (JsonNode?)new JsonObject { ["kind"] = g.Key, ["count"] = g.Count() })
             .ToArray();
@@ -154,6 +167,9 @@ public static class AdapterCoverage
             ["bytes"] = totalBytes,
             ["bytes_covered"] = coveredBytes,
             ["bytes_ratio"] = totalBytes == 0 ? 1.0 : Math.Round((double)coveredBytes / totalBytes, 4),
+            ["from_app_bytes"] = fromAppBytes,
+            ["from_app_bytes_covered"] = fromAppCovered,
+            ["from_app_bytes_ratio"] = fromAppBytes == 0 ? 1.0 : Math.Round((double)fromAppCovered / fromAppBytes, 4),
             ["uncovered_kinds"] = new JsonArray(uncoveredKinds.OrderByDescending(p => p.Value.Records).Select(p => (JsonNode?)new JsonObject { ["kind"] = p.Key, ["records"] = p.Value.Records, ["bytes"] = p.Value.Bytes }).ToArray()),
             ["unreadable"] = new JsonArray(unreadable),
             ["settles"] = settles.Count(s => s.Settled),

@@ -329,6 +329,7 @@ public static class AdapterKitCommands
         {
             CliContext.Out($"# アダプタの範囲（セッション {platform.Foundation.SessionId}）");
             CliContext.Out($"事実にできた記録：{coverage["records_covered"]}/{coverage["records"]}（{coverage["records_ratio"]?.GetValue<double>():P1}）、バイト数：{coverage["bytes_covered"]}/{coverage["bytes"]}（{coverage["bytes_ratio"]?.GetValue<double>():P1}）");
+            CliContext.Out($"アプリから届いたもののバイト数：{coverage["from_app_bytes_covered"]}/{coverage["from_app_bytes"]}（{coverage["from_app_bytes_ratio"]?.GetValue<double>():P1}。しきい値はこちらで見る）");
             foreach (var kind in (coverage["uncovered_kinds"] as JsonArray ?? []).OfType<JsonObject>())
             {
                 CliContext.Out($"  事実にならなかった記録：{kind["kind"]} {kind["records"]} 件（{kind["bytes"]} バイト）");

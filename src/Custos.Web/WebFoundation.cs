@@ -273,7 +273,8 @@ public sealed class WebFoundation : IFoundation
             }
 
             var method = r.Type == RawRecordTypes.HttpRequest ? r.Method : r.RequestSeq is { } requestSeq ? methods.GetValueOrDefault(requestSeq) : null;
-            list.Add(new TrafficRecordInfo(r.Seq, r.Ts, r.Type, r.BodyB64 == null ? 0 : (r.BodyB64.Length * 3 / 4) - r.BodyB64.Count(c => c == '='), method, ContentTypeOf(r.Headers)));
+            var toApp = r.Type == RawRecordTypes.HttpRequest || (r.Type == RawRecordTypes.WsMessage && r.Dir == "c2s");
+            list.Add(new TrafficRecordInfo(r.Seq, r.Ts, r.Type, r.BodyB64 == null ? 0 : (r.BodyB64.Length * 3 / 4) - r.BodyB64.Count(c => c == '='), method, ContentTypeOf(r.Headers), toApp));
         }
 
         return list;

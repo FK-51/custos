@@ -125,6 +125,14 @@ public sealed class KitTests
     }
 
     [Fact]
+    public void LogLinesAreComparedWithoutTheContainerTimestamp()
+    {
+        Assert.Equal("card game listening on 3000", KitRunner.LogLine("2026-12-12T10:25:00.692996973Z card game listening on 3000"));
+        Assert.Equal("card game listening on 3000", KitRunner.LogLine("card game listening on 3000\r"));
+        Assert.Equal("12 apples", KitRunner.LogLine("12 apples"));
+    }
+
+    [Fact]
     public void LeftoverConnectionsCountOnlyConnectsAfterTheAppRestarted()
     {
         // 以前の利用者の切断 → 題材の起動し直し → 以前の利用者がつなぎ直す（ドライバのリセットの中で起きる変異 M9）
@@ -438,6 +446,27 @@ public sealed class AdapterCoverageTests
         Assert.Equal(1, result["records_without_content"]?.GetValue<int>());
         Assert.Equal(50000, result["static_assets"]?["bytes"]?.GetValue<long>());
         Assert.Equal(0, result["events_after_settle"]?.GetValue<int>());
+    }
+
+    [Fact]
+    public void InvalidMessagesFromTheAppCountAsUnreadableAndBytesAreSplitByDirection()
+    {
+        var t0 = DateTimeOffset.Parse("2026-01-01T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+        var index = new List<TrafficRecordInfo>
+        {
+            new(1, t0, "http_request", 40000, "POST", null, ToApp: true),
+            new(2, t0, "ws_message", 100),
+            new(3, t0, "ws_message", 30),
+        };
+        var facts = new List<Fact>
+        {
+            TestFacts.Message(2, "2026-01-01T00:00:00Z", "k1", MessageDirection.FromApp, MessageChannel.Event, "a", "[1]"),
+            TestFacts.Message(3, "2026-01-01T00:00:00Z", "k1", MessageDirection.FromApp, MessageChannel.Event, null, "[2]") with { Valid = false, Error = "unknown packet type 9" },
+        };
+        var result = AdapterCoverage.Compute(index, facts, []);
+        Assert.Equal(1.0, result["from_app_bytes_ratio"]?.GetValue<double>());
+        Assert.True(result["bytes_ratio"]?.GetValue<double>() < 0.01);
+        Assert.Equal("決まりに合わない：unknown packet type 9", (result["unreadable"] as JsonArray)?[0]?["kind"]?.ToString());
     }
 
     [Fact]

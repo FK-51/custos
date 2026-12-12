@@ -240,7 +240,7 @@ public sealed record ProfileReadings(string Cgroup, string Tc);
 /// 生の通信の記録の1件の目録。Kind は記録の種類（Web は http_request、http_response、ws_message）、Bytes は中身のバイト数、
 /// Method は要求の方法（応答なら、対応する要求の方法）、ContentType は中身の種類（HTTP の Content-Type。分からなければ null）。
 /// </summary>
-public sealed record TrafficRecordInfo(long Seq, DateTimeOffset At, string Kind, long Bytes, string? Method = null, string? ContentType = null);
+public sealed record TrafficRecordInfo(long Seq, DateTimeOffset At, string Kind, long Bytes, string? Method = null, string? ContentType = null, bool ToApp = false);
 
 /// <summary>完了待ちが返ったときの記録。LastRawSeq は返ったときの生の通信の記録の通し番号。</summary>
 public sealed record SettleNote(DateTimeOffset At, long LastRawSeq, bool Settled);

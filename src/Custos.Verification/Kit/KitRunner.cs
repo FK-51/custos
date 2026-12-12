@@ -269,8 +269,8 @@ public sealed class KitRunner
         if (platform.Driver.Declaration.Has(DriverCapabilities.FactsLog))
         {
             var logs = await platform.Foundation.AppLogsAsync(null, cancellationToken).ConfigureAwait(false);
-            var written = logs.Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Length > 0).ToList();
-            var reported = facts.OfType<LogFact>().Where(l => l.Event == LogEvent.Output && l.Text != null).Select(l => (l.Text ?? string.Empty).TrimEnd('\r', '\n')).ToList();
+            var written = logs.Split('\n').Select(LogLine).Where(l => l.Length > 0).ToList();
+            var reported = facts.OfType<LogFact>().Where(l => l.Event == LogEvent.Output && l.Text != null).Select(l => LogLine(l.Text ?? string.Empty)).ToList();
             foreach (var line in written.Where(l => !reported.Contains(l, StringComparer.Ordinal)).Take(10))
             {
                 problems.Add($"アプリの出力の行が事実になっていない：{Excerpt(line)}");
@@ -281,6 +281,16 @@ public sealed class KitRunner
         return new KitCheckResult("observation", Name(session.Subject), session.Variant, problems.Count == 0 ? KitCheckResult.Passed : KitCheckResult.Failed,
             problems.Count == 0 ? $"真実の記録の出来事 {details["truth_events"]} 件が、すべて事実と一致しました" : $"一致しない点が {problems.Count} 件",
             problems.Take(50).ToList(), details);
+    }
+
+    /// <summary>
+    /// アプリの出力の1行を比べる形にする：行の頭の時刻（コンテナの記録が付ける RFC 3339 の時刻）と、行の終わりの改行を除く（テストから呼ぶ）。
+    /// </summary>
+    public static string LogLine(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        var text = line.TrimEnd('\r', '\n');
+        return System.Text.RegularExpressions.Regex.Replace(text, @"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2}) ", string.Empty, System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     }
 
     /// <summary>観測の正しさで、題材のシナリオのほかに送る入力（複数の引数、順のある配列、入れ子）。</summary>
