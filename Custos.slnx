@@ -13,6 +13,7 @@
     <Project Path="src/Custos.SocketIO.Wire/Custos.SocketIO.Wire.csproj" />
     <Project Path="src/Custos.Statistics/Custos.Statistics.csproj" />
     <Project Path="src/Custos.Web.SocketIO/Custos.Web.SocketIO.csproj" />
+    <Project Path="src/Custos.Web.Wire/Custos.Web.Wire.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Custos.Analyzers.Tests/Custos.Analyzers.Tests.csproj" />

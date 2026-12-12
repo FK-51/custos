@@ -2,18 +2,22 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 using Custos.SocketIO.Wire;
+using Custos.Web.Wire;
 
 namespace Custos.Agent.Proxy;
 
 /// <summary>
 /// 記録の書き出し。events.jsonl に1行1件で追記し、生の通信を raw/ に残し、
 /// 最後に動きがあった時刻を activity.json に書く（管理側の完了待ちに使う）。
+/// 基盤の生の記録（raw.jsonl：プロトコルを解釈しない単位。アダプタ適合キットの作業指示書 タスク3の2）も、同じ鍵の中で書く。
+/// events.jsonl（Socket.IO を解いた記録）は、読み手がドライバの事実に移り終えるまでの間だけ残す。
 /// </summary>
 public sealed class RecordSink : IDisposable
 {
     private readonly object _gate = new();
     private readonly string _dir;
     private readonly StreamWriter _events;
+    private readonly RawLogWriter _rawLog;
     private readonly Dictionary<string, FileStream> _raw = new(StringComparer.Ordinal);
     private long _seq;
     private DateTimeOffset _lastActivity = DateTimeOffset.UtcNow;
@@ -39,6 +43,7 @@ public sealed class RecordSink : IDisposable
         {
             AutoFlush = true,
         };
+        _rawLog = new RawLogWriter(Path.Combine(dir, "raw.jsonl"));
         _timer = new Timer(_ => WriteActivity(force: true), null, TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(200));
     }
 
@@ -62,6 +67,16 @@ public sealed class RecordSink : IDisposable
         }
 
         WriteActivity(force: false);
+    }
+
+    /// <summary>生の記録を1単位書く（動きの時刻は変えない）。通し番号を返す。</summary>
+    public long WriteRawRecord(WebRawRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        lock (_gate)
+        {
+            return _rawLog.Append(record);
+        }
     }
 
     /// <summary>動きがあったことだけを記録する（記録の行は書かない）。</summary>
@@ -150,6 +165,7 @@ public sealed class RecordSink : IDisposable
             {
                 ["last_activity"] = _lastActivity.ToString("O", CultureInfo.InvariantCulture),
                 ["last_seq"] = _seq,
+                ["raw_last_seq"] = _rawLog.LastSeq,
                 ["open_connections"] = Volatile.Read(ref _openConnections),
                 ["open_websockets"] = Volatile.Read(ref _openWebSockets),
                 ["inflight"] = Volatile.Read(ref _inflight),
@@ -178,6 +194,7 @@ public sealed class RecordSink : IDisposable
         lock (_gate)
         {
             _events.Dispose();
+            _rawLog.Dispose();
             foreach (var stream in _raw.Values)
             {
                 stream.Dispose();

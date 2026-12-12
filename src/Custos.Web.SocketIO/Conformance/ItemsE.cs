@@ -345,7 +345,7 @@ public sealed class E4NoMarkers : WebItem
         var hosts = new HashSet<string>(StringComparer.Ordinal);
         foreach (var request in requests)
         {
-            var parsed = Custos.SocketIO.Wire.HttpMessageReader.Parse(System.Text.Encoding.Latin1.GetBytes("GET / HTTP/1.1\r\n" + (request.ForwardedRequestHeaders ?? request.RequestHeaders ?? string.Empty)), false);
+            var parsed = Custos.Web.Wire.HttpMessageReader.Parse(System.Text.Encoding.Latin1.GetBytes("GET / HTTP/1.1\r\n" + (request.ForwardedRequestHeaders ?? request.RequestHeaders ?? string.Empty)), false);
             var ua = parsed.Header("User-Agent") ?? "(なし)";
             userAgents.Add(ua);
             hosts.Add(parsed.Header("Host") ?? "(なし)");

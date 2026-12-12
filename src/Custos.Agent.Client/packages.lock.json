@@ -76,6 +76,12 @@
         "type": "Project"
       },
       "custos.socketio.wire": {
+        "type": "Project",
+        "dependencies": {
+          "Custos.Web.Wire": "[0.1.0, )"
+        }
+      },
+      "custos.web.wire": {
         "type": "Project"
       }
     },

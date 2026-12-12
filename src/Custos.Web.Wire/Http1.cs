@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace Custos.SocketIO.Wire;
+namespace Custos.Web.Wire;
 
 /// <summary>HTTP/1.1 のヘッダー1つ（受け取ったままの名前と値）。</summary>
 public sealed record HttpHeader(string Name, string Value);

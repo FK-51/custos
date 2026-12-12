@@ -52,13 +52,19 @@
         }
       },
       "custos.socketio.wire": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Custos.Web.Wire": "[0.1.0, )"
+        }
       },
       "custos.statistics": {
         "type": "Project",
         "dependencies": {
           "Custos.Core": "[0.1.0, )"
         }
+      },
+      "custos.web.wire": {
+        "type": "Project"
       },
       "Microsoft.Data.Sqlite": {
         "type": "CentralTransitive",

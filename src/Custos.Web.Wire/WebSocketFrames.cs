@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Custos.SocketIO.Wire;
+namespace Custos.Web.Wire;
 
 /// <summary>WebSocket のメッセージ（断片を組み立てた後）または制御フレーム。</summary>
 public sealed record WebSocketMessage(int Opcode, byte[] Payload, bool Compressed)
