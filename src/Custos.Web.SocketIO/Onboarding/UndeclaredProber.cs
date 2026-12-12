@@ -6,6 +6,7 @@ using Custos.Core.Onboarding;
 using Custos.Core.Results;
 using Custos.Core.Util;
 using Custos.Web.SocketIO.Adapter;
+using Custos.Web.Onboarding;
 
 namespace Custos.Web.SocketIO.Onboarding;
 

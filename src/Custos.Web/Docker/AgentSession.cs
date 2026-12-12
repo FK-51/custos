@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Docker;
+namespace Custos.Web.Docker;
 
 /// <summary>
 /// コンテナ内の部品（custos-client、custos-browser、custos-ops）との RPC。

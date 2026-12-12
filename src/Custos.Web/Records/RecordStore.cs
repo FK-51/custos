@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Custos.Drivers.WebSocketIO.Wire;
 
-namespace Custos.Web.SocketIO.Records;
+namespace Custos.Web.Records;
 
 /// <summary>プロキシが書いた「最後に動きがあった時刻」。</summary>
 public sealed record ProxyActivity(DateTimeOffset LastActivity, long LastSeq, int OpenConnections, int OpenWebSockets, int Inflight);

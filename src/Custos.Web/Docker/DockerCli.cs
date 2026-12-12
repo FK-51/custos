@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Docker;
+namespace Custos.Web.Docker;
 
 /// <summary>
 /// docker のコマンドを呼ぶ（段階0の指示書 第3.2節「操作は docker compose のコマンドを呼ぶ形でよい」）。

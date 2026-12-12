@@ -8,8 +8,8 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.SocketIO.Conformance;
-using Custos.Web.SocketIO.Docker;
-using Custos.Web.SocketIO.Lab;
+using Custos.Web.Docker;
+using Custos.Web.Lab;
 using Custos.Web.SocketIO.Scenarios;
 using Custos.Web.SocketIO.State;
 

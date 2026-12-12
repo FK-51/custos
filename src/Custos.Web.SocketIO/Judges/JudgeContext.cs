@@ -6,7 +6,7 @@ using Custos.Core.Config;
 using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Lab;
+using Custos.Web.Lab;
 using Microsoft.Data.Sqlite;
 
 namespace Custos.Web.SocketIO.Judges;

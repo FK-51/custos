@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Web 群の基盤（アダプタ適合キットの作業指示書 第4.1節）：外からの観測と隔離。Docker Compose による検証環境（Lab）、
+    コンテナの部品との RPC、生の記録、DB の読み取り、ブラウザ、解析の外部コンポーネント。プロトコル（Socket.IO など）は
+    ドライバが解く。Socket.IO を解いた記録（events.jsonl）を読む RecordStore だけは、読み手が事実に移り終えるまでの間、
+    ドライバの Wire を参照する。
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../Custos.Core/Custos.Core.csproj" />
+    <ProjectReference Include="../Custos.Web.Wire/Custos.Web.Wire.csproj" />
+    <ProjectReference Include="../../drivers/web-socketio/src/Custos.Drivers.WebSocketIO.Wire/Custos.Drivers.WebSocketIO.Wire.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Custos.Web.SocketIO" />
+    <InternalsVisibleTo Include="Custos.Web.SocketIO.Tests" />
+  </ItemGroup>
+</Project>

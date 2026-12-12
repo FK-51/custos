@@ -199,13 +199,22 @@
           "Custos.Core": "[0.1.0, )"
         }
       },
+      "custos.web": {
+        "type": "Project",
+        "dependencies": {
+          "Custos.Core": "[0.1.0, )",
+          "Custos.Drivers.WebSocketIO.Wire": "[0.1.0, )",
+          "Custos.Web.Wire": "[0.1.0, )"
+        }
+      },
       "custos.web.socketio": {
         "type": "Project",
         "dependencies": {
           "Custos.Core": "[0.1.0, )",
           "Custos.Drivers.WebSocketIO.Wire": "[0.1.0, )",
           "Custos.Registry": "[0.1.0, )",
-          "Custos.Statistics": "[0.1.0, )"
+          "Custos.Statistics": "[0.1.0, )",
+          "Custos.Web": "[0.1.0, )"
         }
       },
       "custos.web.wire": {

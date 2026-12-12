@@ -4,7 +4,7 @@ using System.Text.Json;
 using Custos.Core.Config;
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Lab;
+namespace Custos.Web.Lab;
 
 /// <summary>compose を作るときの選択。</summary>
 public sealed record ComposeOptions(

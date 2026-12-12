@@ -3,7 +3,7 @@ using Custos.Core.Config;
 using Custos.Core.Onboarding;
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Onboarding;
+namespace Custos.Web.Onboarding;
 
 /// <summary>
 /// DB のスキーマを、管理側の部品（db.query。読み取り専用）で読む（設計書 第24.10節、第24.11節）。

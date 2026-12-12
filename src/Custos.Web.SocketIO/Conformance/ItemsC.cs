@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 using Custos.Core.Conformance;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
-using Custos.Web.SocketIO.Lab;
+using Custos.Web.Lab;
 using Custos.Web.SocketIO.Scenarios;
 
 namespace Custos.Web.SocketIO.Conformance;

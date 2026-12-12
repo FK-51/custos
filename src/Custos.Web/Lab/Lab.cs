@@ -6,10 +6,10 @@ using Custos.Core.Adapters;
 using Custos.Core.Agents;
 using Custos.Core.Config;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Docker;
-using Custos.Web.SocketIO.Records;
+using Custos.Web.Docker;
+using Custos.Web.Records;
 
-namespace Custos.Web.SocketIO.Lab;
+namespace Custos.Web.Lab;
 
 /// <summary>起動の選択。</summary>
 public sealed record UpOptions(

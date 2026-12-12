@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 using Custos.Core.Conformance;
 using Custos.Core.Config;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Lab;
+using Custos.Web.Lab;
 using Custos.Web.SocketIO.State;
 
 namespace Custos.Web.SocketIO.Conformance;

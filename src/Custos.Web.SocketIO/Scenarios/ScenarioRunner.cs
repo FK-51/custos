@@ -5,7 +5,7 @@ using Custos.Core.Config;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Docker;
+using Custos.Web.Docker;
 using Custos.Web.SocketIO.State;
 
 namespace Custos.Web.SocketIO.Scenarios;

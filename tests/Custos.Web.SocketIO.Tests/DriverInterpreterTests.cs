@@ -5,7 +5,7 @@ using Custos.Core.Drivers;
 using Custos.Core.Facts;
 using Custos.Drivers.WebSocketIO;
 using Custos.Drivers.WebSocketIO.Wire;
-using Custos.Web.SocketIO.Records;
+using Custos.Web.Records;
 using Custos.Web.Wire;
 
 namespace Custos.Web.SocketIO.Tests;

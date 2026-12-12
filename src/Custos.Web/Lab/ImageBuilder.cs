@@ -1,9 +1,9 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Docker;
+using Custos.Web.Docker;
 
-namespace Custos.Web.SocketIO.Lab;
+namespace Custos.Web.Lab;
 
 /// <summary>
 /// コンテナのイメージを作る。

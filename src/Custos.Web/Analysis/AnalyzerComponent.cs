@@ -1,8 +1,8 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Docker;
+using Custos.Web.Docker;
 
-namespace Custos.Web.SocketIO.Analysis;
+namespace Custos.Web.Analysis;
 
 /// <summary>
 /// 解析の外部コンポーネント（設計書 第12.8節）。Python のコンテナ（custos-analyzer-image）を、決まった形の入力（画像とパラメータ）と

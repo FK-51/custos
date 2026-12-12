@@ -194,8 +194,8 @@ public abstract class SandboxAgentLauncher : IAgentLauncher
             return AgentRunResult.Failed(reason);
         }
 
-        var container = global::Custos.Web.SocketIO.Lab.Containers.Sandbox(Lab.Project);
-        var egress = await Lab.Docker.InspectAsync(global::Custos.Web.SocketIO.Lab.Containers.Egress(Lab.Project), cancellationToken).ConfigureAwait(false);
+        var container = global::Custos.Web.Lab.Containers.Sandbox(Lab.Project);
+        var egress = await Lab.Docker.InspectAsync(global::Custos.Web.Lab.Containers.Egress(Lab.Project), cancellationToken).ConfigureAwait(false);
         if (egress?["State"]?["Running"]?.GetValue<bool>() != true)
         {
             return AgentRunResult.Failed("出口のプロキシが動いていません（custos up --egress で起動してください。モデルの API に届かない）");

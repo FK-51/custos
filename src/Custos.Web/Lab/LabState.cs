@@ -1,6 +1,6 @@
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Lab;
+namespace Custos.Web.Lab;
 
 /// <summary>
 /// 起動中の検証環境の状態（custos up が書き、他のコマンドが読む）。データの置き場所の compose/&lt;project&gt;/state.json。

@@ -6,7 +6,7 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Statistics.Performance;
-using Custos.Web.SocketIO.Lab;
+using Custos.Web.Lab;
 using Custos.Web.SocketIO.Scenarios;
 
 namespace Custos.Web.SocketIO.Performance;

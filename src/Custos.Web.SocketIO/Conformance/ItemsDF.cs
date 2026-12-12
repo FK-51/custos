@@ -8,8 +8,8 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.SocketIO.Judges;
-using Custos.Web.SocketIO.Lab;
-using Custos.Web.SocketIO.Records;
+using Custos.Web.Lab;
+using Custos.Web.Records;
 using Microsoft.Data.Sqlite;
 
 namespace Custos.Web.SocketIO.Conformance;
