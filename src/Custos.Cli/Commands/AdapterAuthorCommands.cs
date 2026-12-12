@@ -86,7 +86,9 @@ public static class AdapterAuthorCommands
             protectedRoots.Add(hidden);
         }
 
-        var check = await sandbox.IsolationCheckAsync(protectedRoots, ["/mnt", "/Users", "/home", "/var/run/docker.sock"], cancellationToken).ConfigureAwait(false);
+        // ホストの場所がそのまま見えていないか（/mnt や /home はイメージに元からある空のディレクトリなので試さない。マウントは上で全部見ている）
+        var hostHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var check = await sandbox.IsolationCheckAsync(protectedRoots, [hostHome, "/var/run/docker.sock", "/run/docker.sock"], cancellationToken).ConfigureAwait(false);
         foreach (var problem in problems)
         {
             (check["problems"] as JsonArray)?.Add(problem?.DeepClone());
