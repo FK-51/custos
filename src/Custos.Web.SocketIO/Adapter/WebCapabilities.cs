@@ -12,11 +12,11 @@ using Custos.Core.Util;
 using Custos.Statistics.Performance;
 using Custos.Web.SocketIO.Agents;
 using Custos.Web.SocketIO.Calibration;
-using Custos.Web.SocketIO.Determinism;
+using Custos.Verification.Determinism;
 using Custos.Verification.Judges;
 using Custos.Web.SocketIO.Performance;
 using Custos.Verification.Probes;
-using Custos.Web.SocketIO.Repro;
+using Custos.Verification.Repro;
 using Custos.Verification.Scenarios;
 
 namespace Custos.Web.SocketIO.Adapter;
@@ -69,7 +69,7 @@ internal sealed class WebJudging : IMachineJudging
         new SecurityProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 
     public Task<(JsonObject Summary, IReadOnlyList<Finding> Findings)> ReferenceAsync(Run run, string? game, CancellationToken cancellationToken) =>
-        new ReferenceHarness(_adapter.Lab, run, _adapter.Log).RunAsync(game, cancellationToken);
+        new ReferenceHarness(_adapter, run, _adapter.Log).RunAsync(game, cancellationToken);
 
     public IReadOnlyList<Finding> StaticChecks(Run run) => Custos.Verification.Probes.StaticChecks.Run(_adapter.Workspace, run);
 }
@@ -85,12 +85,12 @@ internal sealed class WebReproduction : IReproduction
     }
 
     public Task<IReadOnlyList<Finding>> ReplayAsync(Run run, string? game, CancellationToken cancellationToken) =>
-        new ReplayChecker(_adapter.Lab, run, _adapter.Log).RunAsync(game, cancellationToken);
+        new ReplayChecker(_adapter, run, _adapter.Log).RunAsync(game, cancellationToken);
 
     public async Task<JudgingResult> DeterminismAsync(Run run, int runs, string? scenario, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
-        var result = await new DeterminismRunner(_adapter.Lab, run).MeasureAsync(runs, cancellationToken, scenario).ConfigureAwait(false);
+        var result = await new DeterminismRunner(_adapter, run).MeasureAsync(runs, cancellationToken, scenario).ConfigureAwait(false);
         run.WriteJson("determinism.json", result.ToJson());
         var findings = new List<Finding>();
         if (result.Grade == "statistical")
@@ -103,10 +103,10 @@ internal sealed class WebReproduction : IReproduction
     }
 
     public Task<IReadOnlyList<Finding>> TimeAsync(Run run, CancellationToken cancellationToken) =>
-        new TimeProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new TimeProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 
     public Task<IReadOnlyList<Finding>> DisruptionAsync(Run run, CancellationToken cancellationToken) =>
-        new DisruptionProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new DisruptionProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 }
 
 /// <summary>段階3の AI の役（Claude Code をサンドボックスで動かす。scripted は AI を使わない代役）。</summary>

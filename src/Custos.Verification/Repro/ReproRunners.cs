@@ -1,6 +1,10 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Core.Drivers;
+using Custos.Core.Facts;
+using Custos.Verification.Probes;
+using Custos.Core.Foundations;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
@@ -8,9 +12,8 @@ using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Judges;
 using Custos.Verification.Scenarios;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Repro;
+namespace Custos.Verification.Repro;
 
 /// <summary>
 /// 手のログからの再生（一致の検査。設計書 第25.10節、第27.2節の段階2）。
@@ -20,14 +23,14 @@ namespace Custos.Web.SocketIO.Repro;
 /// </summary>
 public sealed class ReplayChecker
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public ReplayChecker(Lab.Lab lab, Run run, Action<string> log)
+    public ReplayChecker(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -37,7 +40,7 @@ public sealed class ReplayChecker
     {
         // 既定値（設計書 第24.12節）に rules/replay.yaml を重ねる。log_sql と apply はアプリに依存するので、既定値にはない
         var errors = new ConfigErrors();
-        var (root, _, _) = ConfigDefaults.LoadReplayRules(_lab.Workspace.VerifyRepo);
+        var (root, _, _) = ConfigDefaults.LoadReplayRules(_platform.Workspace.VerifyRepo);
         var config = Scenario.ToJson(YamlDocument.Wrap(root, "rules/replay.yaml", errors)) as JsonObject;
         if (config == null || errors.Any)
         {
@@ -53,7 +56,7 @@ public sealed class ReplayChecker
         var module = config["apply"]?["module"]?.GetValue<string>() ?? throw new CustosException("replay.yaml に apply.module がありません");
         var function = config["apply"]?["function"]?.GetValue<string>() ?? throw new CustosException("replay.yaml に apply.function がありません");
         var ignore = (config["ignore_paths"] as JsonArray ?? []).Select(n => n?.GetValue<string>() ?? string.Empty).Where(s => s.Length > 0).ToList();
-        var result = await _lab.QueryAsync(sql, cancellationToken).ConfigureAwait(false);
+        var result = await _platform.Foundation.QueryAsync(sql, cancellationToken).ConfigureAwait(false);
         var games = new Dictionary<string, JsonArray>(StringComparer.Ordinal);
         foreach (var row in (result["rows"] as JsonArray ?? []).OfType<JsonArray>())
         {
@@ -79,7 +82,7 @@ public sealed class ReplayChecker
 
         var input = new JsonObject { ["games"] = new JsonArray(games.Select(g => (JsonNode?)new JsonObject { ["game"] = g.Key, ["actions"] = g.Value }).ToArray()), ["ignore"] = new JsonArray(ignore.Select(i => (JsonNode?)JsonValue.Create(i)).ToArray()) };
         var script = ReplayScript.Replace("__MODULE__", JsonValue.Create(module).ToJsonString(), StringComparison.Ordinal).Replace("__FUNCTION__", JsonValue.Create(function).ToJsonString(), StringComparison.Ordinal);
-        var run = await _lab.Docker.RunAsync(["exec", "-i", Lab.Containers.App(_lab.Project), "node", "-e", script], TimeSpan.FromMinutes(5), input.ToJsonString(), cancellationToken: cancellationToken).ConfigureAwait(false);
+        var run = await _platform.Foundation.ExecInAppAsync(["node", "-e", script], input.ToJsonString(), TimeSpan.FromMinutes(5), cancellationToken).ConfigureAwait(false);
         if (!run.Succeeded)
         {
             throw new CustosException("再生に失敗しました：" + (run.StandardError.Length > 0 ? run.StandardError : run.StandardOutput));
@@ -162,14 +165,14 @@ public sealed class ReplayChecker
 public sealed class TimeProber
 {
     private static readonly int[] Margins = [30, 10, 2, 0, -2, -10, -30];
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public TimeProber(Lab.Lab lab, Run run, Action<string> log)
+    public TimeProber(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -177,28 +180,30 @@ public sealed class TimeProber
     /// <summary>実行する。</summary>
     public async Task<IReadOnlyList<Finding>> RunAsync(CancellationToken cancellationToken)
     {
-        if (!await _lab.HasTestApiAsync(cancellationToken).ConfigureAwait(false))
+        var driver = _platform.Driver;
+        if (!driver.Declaration.Has(DriverCapabilities.ControlClock))
         {
             return [Finding.Create("time_prober", "no_test_api", Severity.Low, 2, "coverage", "テスト用API（時刻の制御）がないため、制限時間の検査をしていません（未確認。custos up --build test で起動する）", null, [], "no_test_api")];
         }
 
-        var setup = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "time", "setup.yaml");
+        var setup = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "time", "setup.yaml");
         if (!File.Exists(setup))
         {
             return [Finding.Create("time_prober", "not_prepared", Severity.Low, 2, "coverage", "制限時間の検査の準備（scenarios/time/setup.yaml）がありません（未確認）", null, [], "not_prepared")];
         }
 
-        var protocol = BotProtocolLoader.Load(_lab.Workspace);
+        var protocol = BotProtocolLoader.Load(_platform.Workspace);
         var choiceEvent = protocol["choice_event"]?.GetValue<string>() ?? string.Empty;
         var deadlinePath = protocol["deadline_path"]?.GetValue<string>() ?? "$.deadline";
         var findings = new List<Finding>();
         var rounds = new JsonArray();
         foreach (var margin in Margins)
         {
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            await _lab.TestApiAsync("POST", "/__verify/clock", new JsonObject { ["action"] = "resume" }, cancellationToken).ConfigureAwait(false);
-            var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
-            var runner = new ScenarioRunner(_lab.Platform(), _run, _log);
+            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            await driver.ClockAsync(new ClockCommand("resume"), cancellationToken).ConfigureAwait(false);
+            var roundStart = Send.Cursor(driver);
+            var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
+            var runner = new ScenarioRunner(_platform, _run, _log);
             var result = await runner.RunAsync(Scenario.Load(setup), cancellationToken).ConfigureAwait(false);
             if (!result.Ok)
             {
@@ -208,26 +213,25 @@ public sealed class TimeProber
 
             var current = runner.Variables.TryGetValue("current", out var currentNode) ? currentNode?.ToString() ?? string.Empty : string.Empty;
             var other = runner.Variables.TryGetValue("other", out var otherNode) ? otherNode?.ToString() ?? string.Empty : string.Empty;
-            var client = await _lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-            var frozen = await _lab.TestApiAsync("POST", "/__verify/clock", new JsonObject { ["action"] = "freeze" }, cancellationToken).ConfigureAwait(false);
-            var events = await client.CallObjectAsync("user.events", new JsonObject { ["user"] = current, ["since"] = 0 }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            var pending = (events["events"] as JsonArray ?? []).OfType<JsonObject>().LastOrDefault(e => e["event"]?.GetValue<string>() == choiceEvent);
-            var payload = (pending?["args"] as JsonArray)?.FirstOrDefault();
+            var frozen = (await driver.ClockAsync(new ClockCommand("freeze"), cancellationToken).ConfigureAwait(false)).Data as JsonObject ?? [];
+
+            // 選択を求められている人に、この回で最後に届いた選択の要求（事実）
+            var pending = driver.Facts(roundStart).Messages().LastOrDefault(m => m.Direction == MessageDirection.FromApp && m.User == current && m.IsNamed() && m.Name == choiceEvent);
+            var payload = (pending?.Payload as JsonArray)?.FirstOrDefault();
             var deadlineNodes = Json.SelectPath(payload, deadlinePath);
             var deadline = deadlineNodes.Count > 0 && deadlineNodes[0] is JsonValue dv && dv.TryGetValue<double>(out var d) ? d : (double?)null;
             var now = frozen["now"]?.GetValue<double>() ?? frozen["now_ms"]?.GetValue<double>();
             if (deadline == null || now == null)
             {
                 rounds.Add(new JsonObject { ["margin_ms"] = margin, ["error"] = "期限または時計の現在時刻が読めません", ["clock"] = frozen.DeepClone() });
-                await _lab.TestApiAsync("POST", "/__verify/clock", new JsonObject { ["action"] = "resume" }, cancellationToken).ConfigureAwait(false);
+                await driver.ClockAsync(new ClockCommand("resume"), cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
             // 期限の margin ミリ秒前まで進め、着手と「期限を過ぎるまで進める」を同時に送る
             var toEdge = Math.Max(0, deadline.Value - now.Value - margin);
-            await _lab.TestApiAsync("POST", "/__verify/clock", new JsonObject { ["action"] = "advance", ["ms"] = toEdge }, cancellationToken).ConfigureAwait(false);
-            var cursorOther = (await client.CallObjectAsync("user.info", new JsonObject { ["user"] = other }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false))["last_seq"]?.GetValue<long>() ?? 0;
-            var cursorCurrent = (await client.CallObjectAsync("user.info", new JsonObject { ["user"] = current }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false))["last_seq"]?.GetValue<long>() ?? 0;
+            await driver.ClockAsync(new ClockCommand("advance", (long)toEdge), cancellationToken).ConfigureAwait(false);
+            var cursor = Send.Cursor(driver);
             var choices = Json.SelectPath(payload, protocol["choices_path"]?.GetValue<string>() ?? "$.choices");
             var choice = choices.Count > 0 && choices[0] is JsonArray list && list.Count > 0 ? list[0] : null;
             if (choice is JsonObject obj && protocol["object_choice_field"]?.GetValue<string>() is { } field)
@@ -237,18 +241,18 @@ public sealed class TimeProber
 
             var variables = new Dictionary<string, JsonNode?>(runner.Variables.ToDictionary(p => p.Key, p => p.Value?.DeepClone(), StringComparer.Ordinal), StringComparer.Ordinal) { ["choice"] = choice?.DeepClone() };
             var reply = Scenario.Substitute(protocol["reply_template"]?.DeepClone(), variables);
-            var send = client.CallAsync("user.emit", new JsonObject { ["user"] = current, ["event"] = protocol["reply_event"]?.GetValue<string>(), ["args"] = new JsonArray(reply), ["ack"] = false }, TimeSpan.FromSeconds(10), cancellationToken);
-            var tick = _lab.TestApiAsync("POST", "/__verify/clock", new JsonObject { ["action"] = "advance", ["ms"] = Math.Abs(margin) * 2 + 20 }, cancellationToken);
+            var send = Send.EventAsync(driver, current, protocol["reply_event"]?.GetValue<string>() ?? string.Empty, new JsonArray(reply), cancellationToken);
+            var tick = driver.ClockAsync(new ClockCommand("advance", (long)(Math.Abs(margin) * 2 + 20)), cancellationToken);
             await Task.WhenAll(send, tick).ConfigureAwait(false);
-            await _lab.TestApiAsync("POST", "/__verify/clock", new JsonObject { ["action"] = "resume" }, cancellationToken).ConfigureAwait(false);
-            await _lab.TestApiAsync("POST", "/__verify/settle", new JsonObject { ["timeout_ms"] = 15000 }, cancellationToken).ConfigureAwait(false);
-            await _lab.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+            await driver.ClockAsync(new ClockCommand("resume"), cancellationToken).ConfigureAwait(false);
+            await driver.SettleAsync(TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
 
-            var otherEvents = await client.CallObjectAsync("user.events", new JsonObject { ["user"] = other, ["since"] = cursorOther }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            var currentEvents = await client.CallObjectAsync("user.events", new JsonObject { ["user"] = current, ["since"] = cursorCurrent }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            var nextRequests = (otherEvents["events"] as JsonArray ?? []).Count(e => e?["event"]?.GetValue<string>() == choiceEvent);
-            var repeatRequests = (currentEvents["events"] as JsonArray ?? []).Count(e => e?["event"]?.GetValue<string>() == choiceEvent);
-            var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), [new AppHealthJudge(), new LogJudge(), new InvariantJudge()], cancellationToken).ConfigureAwait(false);
+            // 着手の後に、次の人と同じ人に届いた選択の要求の数（事実）
+            var after = driver.Facts(cursor).Messages().Where(m => m.Direction == MessageDirection.FromApp && m.IsNamed() && m.Name == choiceEvent).ToList();
+            var nextRequests = after.Count(m => m.User == other);
+            var repeatRequests = after.Count(m => m.User == current);
+            var judges = await JudgeRunner.RunAsync(new JudgeContext(_platform, _run, baseline), [new AppHealthJudge(), new LogJudge(), new InvariantJudge()], cancellationToken).ConfigureAwait(false);
             var judgeFindings = judges.SelectMany(r => r.Findings).Where(f => f.Stage == 1).ToList();
             var round = new JsonObject
             {
@@ -283,14 +287,14 @@ public sealed class TimeProber
 /// </summary>
 public sealed class DisruptionProber
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public DisruptionProber(Lab.Lab lab, Run run, Action<string> log)
+    public DisruptionProber(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -298,7 +302,7 @@ public sealed class DisruptionProber
     /// <summary>実行する。</summary>
     public async Task<IReadOnlyList<Finding>> RunAsync(CancellationToken cancellationToken)
     {
-        var dir = Path.Combine(_lab.Workspace.VerifyRepo, "scenarios", "disruption");
+        var dir = Path.Combine(_platform.Workspace.VerifyRepo, "scenarios", "disruption");
         var files = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.yaml").Order(StringComparer.Ordinal).ToList() : [];
         if (files.Count == 0)
         {
@@ -310,13 +314,13 @@ public sealed class DisruptionProber
         foreach (var file in files)
         {
             var name = Path.GetFileNameWithoutExtension(file);
-            await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-            var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+            var baseline = await JudgeContext.CaptureAsync(_platform, cancellationToken).ConfigureAwait(false);
             var scenario = Scenario.Load(file);
-            var result = await new ScenarioRunner(_lab.Platform(), _run, _log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
+            var result = await new ScenarioRunner(_platform, _run, _log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
             _run.WriteJson($"disruption/{name}.json", JsonNode.Parse(Json.SerializeCompact(result)));
-            await _lab.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-            var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+            await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+            var judges = await JudgeRunner.RunAsync(new JudgeContext(_platform, _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
             var judged = judges.SelectMany(r => r.Findings).Where(f => !(f.Rule is "restart" or "crash" && scenario.Steps.Any(s => s.Kind == "restart_app"))).ToList();
             summary.Add(new JsonObject { ["scenario"] = name, ["ok"] = result.Ok, ["error"] = result.Error, ["judge_findings"] = judged.Count });
             if (!result.Ok)

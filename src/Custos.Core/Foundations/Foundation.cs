@@ -97,7 +97,19 @@ public interface IFoundation
 
     /// <summary>アプリを再起動し、応答するまで待つ。</summary>
     Task RestartAppAsync(CancellationToken cancellationToken);
+
+    /// <summary>アプリの実行環境（コンテナ）の中でコマンドを動かす（手のログの再生）。stdin を渡す。</summary>
+    Task<IsolatedResult> ExecInAppAsync(IReadOnlyList<string> command, string? stdin, TimeSpan timeout, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// ネットワークのない使い捨ての環境で、フレームワークの道具を動かす（参照モデル）。image は土台のイメージの名前（deploy/base-images.json の node など）、
+    /// readOnlyMounts はホストの場所から中の場所（読むだけ）。
+    /// </summary>
+    Task<IsolatedResult> RunIsolatedAsync(string image, IReadOnlyDictionary<string, string> readOnlyMounts, string entrypoint, IReadOnlyList<string> args, string? stdin, TimeSpan timeout, CancellationToken cancellationToken);
 }
+
+/// <summary>基盤で動かしたコマンドの結果。</summary>
+public sealed record IsolatedResult(bool Succeeded, string StandardOutput, string StandardError);
 
 /// <summary>基盤の部品（コンテナの中の部品など）との RPC の口。</summary>
 public interface IAgentSession

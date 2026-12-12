@@ -134,6 +134,33 @@ public sealed class WebFoundation : IFoundation
     }
 
     /// <inheritdoc />
+    public async Task<IsolatedResult> ExecInAppAsync(IReadOnlyList<string> command, string? stdin, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        var result = await _lab.Docker.RunAsync(["exec", "-i", Containers.App(_lab.Project), .. command], timeout, stdin, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return new IsolatedResult(result.Succeeded, result.StandardOutput, result.StandardError);
+    }
+
+    /// <inheritdoc />
+    public async Task<IsolatedResult> RunIsolatedAsync(string image, IReadOnlyDictionary<string, string> readOnlyMounts, string entrypoint, IReadOnlyList<string> args, string? stdin, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(readOnlyMounts);
+        ArgumentNullException.ThrowIfNull(args);
+        var baseImage = new ImageBuilder(_lab.Workspace, _lab.Docker, _ => { }).BaseImages()[image];
+        var command = new List<string> { "run", "--rm", "-i", "--network", "none" };
+        foreach (var (host, inside) in readOnlyMounts)
+        {
+            command.Add("-v");
+            command.Add(host + ":" + inside + ":ro");
+        }
+
+        command.AddRange(["--entrypoint", entrypoint, baseImage]);
+        command.AddRange(args);
+        var result = await _lab.Docker.RunAsync(command, timeout, stdin, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return new IsolatedResult(result.Succeeded, result.StandardOutput, result.StandardError);
+    }
+
+    /// <inheritdoc />
     public async Task RestartAppAsync(CancellationToken cancellationToken)
     {
         await _lab.Docker.RunCheckedAsync(["restart", "--timeout", "3", Containers.App(_lab.Project)], "アプリの再起動", TimeSpan.FromMinutes(2), cancellationToken).ConfigureAwait(false);

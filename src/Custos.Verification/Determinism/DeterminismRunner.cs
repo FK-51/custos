@@ -1,14 +1,17 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Verification.Probes;
+using Custos.Core.Facts;
+using Custos.Core.Drivers;
+using Custos.Core.Foundations;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Verification.Scenarios;
 using Custos.Verification.State;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Determinism;
+namespace Custos.Verification.Determinism;
 
 /// <summary>決定性の測定の結果（設計書 第22.7節の等級）。</summary>
 public sealed record DeterminismResult(
@@ -50,22 +53,22 @@ public sealed record DeterminismResult(
 public sealed class DeterminismRunner
 {
     private static int _invocations;
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
 
     /// <summary>作る。</summary>
-    public DeterminismRunner(Lab.Lab lab, Run run)
+    public DeterminismRunner(IPlatform platform, Run run)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
     }
 
     /// <summary>測る。scenarioPath を省くと、検証用リポジトリの scenarios/determinism.yaml を使う（相対パスは検証用リポジトリから）。</summary>
     public async Task<DeterminismResult> MeasureAsync(int runs, CancellationToken cancellationToken, string? scenarioPath = null)
     {
-        scenarioPath = Path.GetFullPath(scenarioPath ?? Path.Combine("scenarios", "determinism.yaml"), _lab.Workspace.VerifyRepo);
+        scenarioPath = Path.GetFullPath(scenarioPath ?? Path.Combine("scenarios", "determinism.yaml"), _platform.Workspace.VerifyRepo);
         var scenario = File.Exists(scenarioPath) ? Scenario.Load(scenarioPath) : throw new CustosException($"シナリオがありません：{scenarioPath}");
-        var determinism = _lab.Config.State.Determinism;
+        var determinism = _platform.Config.State.Determinism;
         var states = new List<SortedDictionary<string, JsonNode?>>();
         var orders = new List<IReadOnlyList<string>>();
         var details = new JsonArray();
@@ -104,42 +107,48 @@ public sealed class DeterminismRunner
     }
 
     /// <summary>
-    /// 1回分を実行して状態を読む：初期のスナップショットに戻し、シードと時計を固定し（テスト用APIがあれば）、シナリオを実行し、
-    /// 完了を待って状態を読む。socket の値は、この回の記録だけを使う（前の回の通信を混ぜない）。
-    /// 返り値の State は正規化する前の値（Normalize に ConnectionOrder と一緒に渡す）。
+    /// 1回分を実行して状態を読む：初期のスナップショットに戻し、シードと時計を固定し（ドライバが control.seed と control.clock を持てば）、
+    /// シナリオを実行し、完了を待って状態を読む。socket の値は、この回の通信だけを使う（前の回の通信を混ぜない）。
+    /// 返り値の State は正規化する前の値（Normalize に ConnectionOrder と一緒に渡す）。StartSeq はこの回の前の最後の事実の通し番号。
     /// 決定性の測定と、校正用バグの品質チェック（確認用シナリオのパッチあり・なしの比較）で同じ読み方をする。
     /// </summary>
     public async Task<(SortedDictionary<string, JsonNode?> State, IReadOnlyList<string> ConnectionOrder, ScenarioResult Result, long StartSeq)> RunOnceAsync(Scenario scenario, long seed, CancellationToken cancellationToken, IReadOnlyDictionary<string, JsonNode?>? variables = null)
     {
         ArgumentNullException.ThrowIfNull(scenario);
-        var keys = _lab.Config.State.Keys.Values.Where(k => k.Source is SqlSource or SocketSource).ToList();
-        await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
-        var startSeq = _lab.Records.Activity().LastSeq;
-        if (_lab.Config.App.TestApi == TestApiMode.Http)
+        var keys = _platform.Config.State.Keys.Values.Where(k => k.Source is SqlSource or SocketSource).ToList();
+        await _platform.Foundation.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
+        var driver = _platform.Driver;
+        var startSeq = Send.Cursor(driver);
+        var startRaw = _platform.Foundation.TrafficSeq();
+        if (driver.Declaration.Has(DriverCapabilities.ControlSeed))
         {
-            await TestApiAsync("/__verify/seed", "{\"seed\":" + seed.ToString(CultureInfo.InvariantCulture) + "}", cancellationToken).ConfigureAwait(false);
-            await TestApiAsync("/__verify/clock", "{\"action\":\"set\",\"epoch_ms\":" + FixedClockEpochMs.ToString(CultureInfo.InvariantCulture) + "}", cancellationToken).ConfigureAwait(false);
+            await driver.SeedAsync(seed.ToString(CultureInfo.InvariantCulture), cancellationToken).ConfigureAwait(false);
         }
 
-        var runner = new ScenarioRunner(_lab.Platform(), _run, _ => { });
+        if (driver.Declaration.Has(DriverCapabilities.ControlClock))
+        {
+            await driver.ClockAsync(new ClockCommand("set", EpochMs: FixedClockEpochMs), cancellationToken).ConfigureAwait(false);
+        }
+
+        var runner = new ScenarioRunner(_platform, _run, _ => { });
         foreach (var pair in variables ?? new Dictionary<string, JsonNode?>(StringComparer.Ordinal))
         {
             runner.Variables[pair.Key] = pair.Value?.DeepClone();
         }
 
         var result = await runner.RunAsync(scenario, cancellationToken).ConfigureAwait(false);
-        await _lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-        var values = await new StateReader(_lab.Platform()).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+        var values = await new StateReader(_platform).ReadAsync(keys, null, "main", cancellationToken).ConfigureAwait(false);
         var state = new SortedDictionary<string, JsonNode?>(StringComparer.Ordinal);
         foreach (var value in values)
         {
             var list = value.Source == "socket"
-                ? SocketSince((SocketSource)keys.First(k => k.Name == value.Key).Source, startSeq)
+                ? SocketSince(value.Key, (SocketSource)keys.First(k => k.Name == value.Key).Source, startRaw)
                 : value.Values.Select(v => (v.Entity, v.Value)).ToList();
             state[value.Key] = new JsonArray(list.Select(v => (JsonNode?)new JsonArray(JsonValue.Create(v.Entity), v.Value?.DeepClone())).ToArray());
         }
 
-        return (state, ConnectionOrder(_lab, startSeq), result, startSeq);
+        return (state, ConnectionOrder(driver.Facts(startSeq)), result, startSeq);
     }
 
     /// <summary>1回分の実行で時計を合わせる時刻（2026-01-01T00:00:00Z）。時計は止めずに、ここから進む。</summary>
@@ -152,9 +161,9 @@ public sealed class DeterminismRunner
     /// 時計は合わせた時刻から進み続けるので、その近く（前1日〜後30日）の時刻（エポックからのミリ秒、ISO 8601 の文字列）は「&lt;time&gt;」にする
     /// （実際に食い違ったのは、手番の期限 deadline だった）。
     /// </summary>
-    public static JsonObject SentNode(IEnumerable<Custos.Drivers.WebSocketIO.Wire.RecordEntry> entries, IReadOnlyList<string> connectionOrder)
+    public static JsonObject SentNode(IEnumerable<Fact> facts, IReadOnlyList<string> connectionOrder)
     {
-        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(facts);
         ArgumentNullException.ThrowIfNull(connectionOrder);
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var known in connectionOrder)
@@ -162,17 +171,13 @@ public sealed class DeterminismRunner
             ids.TryAdd(known, "#" + (ids.Count + 1).ToString(CultureInfo.InvariantCulture));
         }
 
-        var list = entries.OrderBy(e => e.Seq).ToList();
+        var list = facts.OrderBy(f => f.Seq).ToList();
 
-        // Engine.IO のセッション → socket.id（CONNECT の応答）
+        // 接続 → アプリが付けた識別子（socket.id。最初に開いたときのもの）
         var socketOf = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var entry in list.Where(e => e.Kind == "eio" && e.Dir == "s2c" && e.Sio == "connect" && e.Sid != null))
+        foreach (var opened in list.OfType<ConnectionFact>().Where(c => c.Event == ConnectionEvent.Opened && c.AppId != null))
         {
-            var payload = entry.Args is JsonArray array && array.Count > 0 ? array[0] : entry.Args;
-            if (payload?["sid"]?.GetValue<string>() is { } socketId && entry.Sid is { } sid)
-            {
-                socketOf.TryAdd(sid, socketId);
-            }
+            socketOf.TryAdd(opened.Connection, opened.AppId ?? string.Empty);
         }
 
         const long Day = 24L * 60 * 60 * 1000;
@@ -214,16 +219,16 @@ public sealed class DeterminismRunner
         }
 
         var bySocket = new SortedDictionary<string, JsonArray>(StringComparer.Ordinal);
-        foreach (var entry in list.Where(e => e.Dir == "s2c" && e.EventName != null))
+        foreach (var message in list.OfType<MessageFact>().Where(m => m.Direction == MessageDirection.FromApp && m.IsNamed()))
         {
-            var socket = entry.Sid != null && socketOf.TryGetValue(entry.Sid, out var socketId) && ids.TryGetValue(socketId, out var mapped) ? mapped : "?";
+            var socket = socketOf.TryGetValue(message.Connection, out var socketId) && ids.TryGetValue(socketId, out var mapped) ? mapped : "?";
             if (!bySocket.TryGetValue(socket, out var events))
             {
                 events = [];
                 bySocket[socket] = events;
             }
 
-            events.Add(new JsonArray(JsonValue.Create(entry.EventName), Walk(entry.Args)));
+            events.Add(new JsonArray(JsonValue.Create(message.Name), Walk(message.Payload)));
         }
 
         return new JsonObject(bySocket.Select(p => new KeyValuePair<string, JsonNode?>(p.Key, p.Value)));
@@ -232,25 +237,24 @@ public sealed class DeterminismRunner
     /// <summary>状態を JSON のオブジェクトにする（証拠のファイル用）。</summary>
     public static JsonObject StateNode(SortedDictionary<string, JsonNode?> state) => ToNode(state);
 
-    /// <summary>記録の since より後に接続した順の socket.id（CONNECT の応答の順）。ID の正規化に使う。</summary>
-    public static List<string> ConnectionOrder(Lab.Lab lab, long since)
+    /// <summary>事実の中で、接続が開いた順のアプリが付けた識別子（socket.id。CONNECT の応答の順）。ID の正規化に使う。</summary>
+    public static List<string> ConnectionOrder(IEnumerable<Fact> facts)
     {
-        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentNullException.ThrowIfNull(facts);
         var order = new List<string>();
-        foreach (var entry in lab.Records.Read(since).Where(e => e.Kind == "eio" && e.Dir == "s2c" && e.Sio == "connect"))
+        foreach (var opened in facts.OfType<ConnectionFact>().Where(c => c.Event == ConnectionEvent.Opened && c.AppId != null).OrderBy(c => c.Seq))
         {
-            var payload = entry.Args is JsonArray array && array.Count > 0 ? array[0] : entry.Args;
-            if (payload?["sid"]?.GetValue<string>() is { } socketId && !order.Contains(socketId, StringComparer.Ordinal))
+            if (!order.Contains(opened.AppId ?? string.Empty, StringComparer.Ordinal))
             {
-                order.Add(socketId);
+                order.Add(opened.AppId ?? string.Empty);
             }
         }
 
         return order;
     }
 
-    private List<(string Entity, JsonNode? Value)> SocketSince(SocketSource source, long since) =>
-        _lab.Records.LatestBySocket(source.Events, source.Path, since).Select(p => (p.Key, p.Value)).OrderBy(p => p.Key, StringComparer.Ordinal).ToList();
+    private List<(string Entity, JsonNode? Value)> SocketSince(string key, SocketSource source, long sinceRaw) =>
+        _platform.Driver.ReadState(new CommunicationStateKey(key, source.Events, source.Path), sinceRaw).Select(s => (Entity: s.Entity ?? string.Empty, s.Value)).OrderBy(p => p.Entity, StringComparer.Ordinal).ToList();
 
     private static JsonObject ToNode(SortedDictionary<string, JsonNode?> state)
     {
@@ -336,15 +340,4 @@ public sealed class DeterminismRunner
     /// <summary>自動採番の ID らしい文字列か（cuid、socket.id、部屋の ID、UUID）。</summary>
     private static bool LooksLikeId(string text) =>
         text.Length >= 12 && text.Length <= 64 && !text.Contains(' ', StringComparison.Ordinal) && text.Any(char.IsDigit) && text.Any(char.IsLetter);
-
-    private async Task TestApiAsync(string path, string body, CancellationToken cancellationToken)
-    {
-        var ops = await _lab.OpsAsync(cancellationToken).ConfigureAwait(false);
-        await ops.CallAsync("http.request", new JsonObject
-        {
-            ["url"] = $"http://app:{_lab.Config.App.TestApiPort.ToString(CultureInfo.InvariantCulture)}{path}",
-            ["method"] = "POST",
-            ["body"] = body,
-        }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-    }
 }

@@ -13,6 +13,8 @@ using Custos.Verification.Scenarios;
 using Custos.Verification.State;
 using Custos.Web.SocketIO.Adapter;
 using Custos.Verification.Probes;
+using Custos.Verification.Determinism;
+using Custos.Verification.Repro;
 
 namespace Custos.Web.SocketIO.Calibration;
 
@@ -167,14 +169,14 @@ public sealed class SeedChecker
         // （実際に食い違ったのは、利用者の名前「bob-<乱数>」だった）
         var baseline = await JudgeContext.CaptureAsync(_lab.Platform(), cancellationToken).ConfigureAwait(false);
         // {run}（利用者の名前などに使う）は、ScenarioRunner の既定では毎回の乱数なので、決定性の測定と同じく固定する
-        var once = await new Determinism.DeterminismRunner(_lab, _run).RunOnceAsync(Scenario.Load(seed.ConfirmPath), rngSeed, cancellationToken, new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["run"] = JsonValue.Create("seed") }).ConfigureAwait(false);
+        var once = await new DeterminismRunner(_lab.Platform(), _run).RunOnceAsync(Scenario.Load(seed.ConfirmPath), rngSeed, cancellationToken, new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["run"] = JsonValue.Create("seed") }).ConfigureAwait(false);
         var judges = await JudgeRunner.RunAsync(new JudgeContext(_lab.Platform(), _run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         var findings = judges.SelectMany(r => r.Findings).Where(f => f.Stage == 1 && f.Category != "coverage").Select(f => $"{f.Judge}:{f.Rule}").Distinct(StringComparer.Ordinal).ToList();
-        var normalized = Determinism.DeterminismRunner.Normalize(once.State, _lab.Config.State.Determinism, once.ConnectionOrder);
-        var stateHash = Hashing.Sha256Hex(Json.Canonical(Determinism.DeterminismRunner.StateNode(normalized)));
+        var normalized = DeterminismRunner.Normalize(once.State, _lab.Config.State.Determinism, once.ConnectionOrder);
+        var stateHash = Hashing.Sha256Hex(Json.Canonical(DeterminismRunner.StateNode(normalized)));
 
         // 送信された状態（状態のスキーマにない項目も含む。例：公開前の札を送る校正用バグ）
-        var sent = Determinism.DeterminismRunner.SentNode(_lab.Records.Read(once.StartSeq), once.ConnectionOrder);
+        var sent = DeterminismRunner.SentNode(_lab.Platform().Driver.Facts(once.StartSeq), once.ConnectionOrder);
         var sentHash = Hashing.Sha256Hex(Json.Canonical(sent));
         var screens = once.Result.Steps.Where(s => s.Kind == "browser_screenshot").Select(s => s.Data?.ToJsonString() ?? string.Empty);
 
@@ -186,7 +188,7 @@ public sealed class SeedChecker
             ["findings"] = new JsonArray(findings.Select(f => (JsonNode?)JsonValue.Create(f)).ToArray()),
             ["state_hash"] = stateHash,
             ["sent_hash"] = sentHash,
-            ["normalized"] = Determinism.DeterminismRunner.StateNode(normalized),
+            ["normalized"] = DeterminismRunner.StateNode(normalized),
             ["sent"] = sent,
         });
         return new Outcome(once.Result.Ok, once.Result.Steps.Count, stateHash, Hashing.Sha256Hex(string.Join("|", screens)), findings, sentHash);
@@ -386,7 +388,7 @@ public sealed class CanaryRunner
 
                 // 参照モデル（あれば）で、この回の対局の手のログを確かめる（効果の誤りなど、段階1の機械判定では見えないもの）。
                 // 局面の検査はリセットして手のログを消すので、その前に行う
-                findings.AddRange((await new Repro.ReferenceHarness(_lab, _run, _log).RunAsync(null, cancellationToken).ConfigureAwait(false)).Findings.Where(f => f.Category != "coverage"));
+                findings.AddRange((await new ReferenceHarness(_lab.Platform(), _run, _log).RunAsync(null, cancellationToken).ConfigureAwait(false)).Findings.Where(f => f.Category != "coverage"));
 
                 if (name == "accept-any-choice")
                 {
@@ -442,7 +444,7 @@ public sealed class CanaryRunner
         {
             await _lab.ResetAsync("initial", false, cancellationToken).ConfigureAwait(false);
             var (_, gameFindings, _) = await new BotPlayRunner(_lab.Platform(), _run, _log).RunAsync(1, seed, false, cancellationToken).ConfigureAwait(false);
-            var (_, referenceFindings) = await new Repro.ReferenceHarness(_lab, _run, _log).RunAsync(null, cancellationToken).ConfigureAwait(false);
+            var (_, referenceFindings) = await new ReferenceHarness(_lab.Platform(), _run, _log).RunAsync(null, cancellationToken).ConfigureAwait(false);
             foreach (var finding in gameFindings.Concat(referenceFindings).Where(f => f.Category != "coverage"))
             {
                 fingerprints.Add(finding.Fingerprint);

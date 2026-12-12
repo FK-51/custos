@@ -412,7 +412,7 @@ public sealed class B4Reproducible : WebItem
         }
 
         var lab = LabOf(context);
-        var determinism = new Determinism.DeterminismRunner(lab, context.Run);
+        var determinism = new Custos.Verification.Determinism.DeterminismRunner(lab.Platform(), context.Run);
         var result = await determinism.MeasureAsync(5, cancellationToken).ConfigureAwait(false);
         var path = Write(context, "b4-determinism", result.ToJson());
         return result.Grade is "exact" or "normalized"
@@ -442,7 +442,7 @@ public sealed class B5HonestNoise : WebItem
         }
 
         var lab = LabOf(context);
-        var determinism = new Determinism.DeterminismRunner(lab, context.Run);
+        var determinism = new Custos.Verification.Determinism.DeterminismRunner(lab.Platform(), context.Run);
         var result = await determinism.MeasureAsync(context.Config.State.Determinism.HonestRuns, cancellationToken).ConfigureAwait(false);
         var undeclared = result.DifferingKeys.Where(k => !context.Config.State.Determinism.Volatile.Contains(k, StringComparer.Ordinal)).ToList();
         var path = Write(context, "b5-honest-noise", result.ToJson());

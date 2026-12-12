@@ -1,12 +1,14 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
+using Custos.Core.Facts;
+using Custos.Core.Foundations;
 using Custos.Core.Conformance;
 using Custos.Core.Judging;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 
-namespace Custos.Web.SocketIO.Repro;
+namespace Custos.Verification.Repro;
 
 /// <summary>
 /// 参照モデルとの食い違いの検査（設計書 第25.9節、第27.2節の段階6）。手のログを参照モデル（検証用リポジトリの reference-model/model.js）で再生し、
@@ -15,14 +17,14 @@ namespace Custos.Web.SocketIO.Repro;
 /// </summary>
 public sealed class ReferenceHarness
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Run _run;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public ReferenceHarness(Lab.Lab lab, Run run, Action<string> log)
+    public ReferenceHarness(IPlatform platform, Run run, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _run = run;
         _log = log;
     }
@@ -40,7 +42,7 @@ public sealed class ReferenceHarness
             return result;
         }
 
-        var sessions = await _lab.QueryAsync(spec["session_sql"]?.ToString() ?? "SELECT id, roomId FROM GameSession", cancellationToken).ConfigureAwait(false);
+        var sessions = await _platform.Foundation.QueryAsync(spec["session_sql"]?.ToString() ?? "SELECT id, roomId FROM GameSession", cancellationToken).ConfigureAwait(false);
         var gamesByRoom = (sessions["rows"] as JsonArray ?? []).OfType<JsonArray>()
             .Select(r => (Game: r[0]?.ToString() ?? string.Empty, Room: r[1]?.ToString() ?? string.Empty))
             .Where(r => gameIds.Contains(r.Game, StringComparer.Ordinal))
@@ -48,9 +50,9 @@ public sealed class ReferenceHarness
             .Where(g => g.Count() == 1)
             .ToDictionary(g => g.Key, g => g.First().Game, StringComparer.Ordinal);
         string? Text(JsonNode? payload, string key) => spec[key]?.ToString() is { } path ? FirstOf(Json.SelectPath(payload, path))?.ToString() : null;
-        foreach (var entry in _lab.Records.Events(0, "s2c", eventName))
+        foreach (var entry in _platform.Driver.Facts(0).Messages().Where(m => m.Direction == MessageDirection.FromApp && m.IsNamed() && m.Name == eventName))
         {
-            var payload = entry.Args is JsonArray args && args.Count > 0 ? args[0] : null;
+            var payload = entry.Payload is JsonArray args && args.Count > 0 ? args[0] : null;
             if (Text(payload, "room_path") is not { } room || !gamesByRoom.TryGetValue(room, out var gameId))
             {
                 continue;
@@ -79,16 +81,16 @@ public sealed class ReferenceHarness
     /// <summary>実行する。</summary>
     public async Task<(JsonObject Summary, IReadOnlyList<Finding> Findings)> RunAsync(string? game, CancellationToken cancellationToken)
     {
-        var model = Path.Combine(_lab.Workspace.VerifyRepo, "reference-model");
+        var model = Path.Combine(_platform.Workspace.VerifyRepo, "reference-model");
         if (!File.Exists(Path.Combine(model, "model.js")))
         {
             return (new JsonObject { ["model"] = null }, [Finding.Create("reference", "no_model", Severity.Low, 2, "coverage", "参照モデル（reference-model/model.js）がないため、規則の食い違いは調べていません（未確認。段階A）", null, [], "no_model")]);
         }
 
         var errors = new ConfigErrors();
-        var config = Scenario.ToJson(YamlDocument.Wrap(ConfigDefaults.LoadReplayRules(_lab.Workspace.VerifyRepo).Root, "rules/replay.yaml", errors)) as JsonObject;
+        var config = Scenario.ToJson(YamlDocument.Wrap(ConfigDefaults.LoadReplayRules(_platform.Workspace.VerifyRepo).Root, "rules/replay.yaml", errors)) as JsonObject;
         var sql = config?["reference_sql"]?.ToString() ?? "SELECT gameSessionId, sequenceNumber, actionType, playerIndex, changesJson, stateSnapshotJson FROM GameLogAction ORDER BY gameSessionId, sequenceNumber";
-        var rows = await _lab.QueryAsync(sql, cancellationToken).ConfigureAwait(false);
+        var rows = await _platform.Foundation.QueryAsync(sql, cancellationToken).ConfigureAwait(false);
         var games = new Dictionary<string, JsonArray>(StringComparer.Ordinal);
         foreach (var row in (rows["rows"] as JsonArray ?? []).OfType<JsonArray>())
         {
@@ -111,12 +113,11 @@ public sealed class ReferenceHarness
         // 手のログには、何枚から選ばせたかが残らない（選んだ1枚だけ）ので、候補の数の誤りは手のログだけでは見えない
         var prompts = await PromptsByGameAsync(config, games.Keys, cancellationToken).ConfigureAwait(false);
         var input = new JsonObject { ["games"] = new JsonArray(games.Select(g => (JsonNode?)new JsonObject { ["game"] = g.Key, ["actions"] = g.Value, ["prompts"] = prompts.GetValueOrDefault(g.Key) ?? [] }).ToArray()) };
-        var node = new Lab.ImageBuilder(_lab.Workspace, _lab.Docker, _log).BaseImages()["node"];
         // コンテナに渡すのは、データの置き場所に写した実行器（フレームワークのリポジトリは、コンテナの実行環境から見えるとは限らない）
-        var harness = Path.Combine(_lab.Workspace.DataDir, "tmp", "reference-harness");
+        var harness = Path.Combine(_platform.Workspace.DataDir, "tmp", "reference-harness");
         Directory.CreateDirectory(harness);
-        File.Copy(Path.Combine(_lab.Workspace.FrameworkRepo, "adapters", "reference-model", "runner.js"), Path.Combine(harness, "runner.js"), overwrite: true);
-        var modelCopy = Path.Combine(_lab.Workspace.DataDir, "tmp", "reference-model");
+        File.Copy(Path.Combine(_platform.Workspace.FrameworkRepo, "adapters", "reference-model", "runner.js"), Path.Combine(harness, "runner.js"), overwrite: true);
+        var modelCopy = Path.Combine(_platform.Workspace.DataDir, "tmp", "reference-model");
         if (Directory.Exists(modelCopy))
         {
             Directory.Delete(modelCopy, recursive: true);
@@ -129,7 +130,8 @@ public sealed class ReferenceHarness
         }
 
         model = modelCopy;
-        var result = await _lab.Docker.RunAsync(["run", "--rm", "-i", "--network", "none", "-v", model + ":/ref:ro", "-v", harness + ":/harness:ro", "--entrypoint", "node", node, "/harness/runner.js"], TimeSpan.FromMinutes(10), input.ToJsonString(), cancellationToken: cancellationToken).ConfigureAwait(false);
+        var mounts = new Dictionary<string, string>(StringComparer.Ordinal) { [model] = "/ref", [harness] = "/harness" };
+        var result = await _platform.Foundation.RunIsolatedAsync("node", mounts, "node", ["/harness/runner.js"], input.ToJsonString(), TimeSpan.FromMinutes(10), cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded)
         {
             throw new CustosException("参照モデルの実行に失敗しました：" + result.StandardError);
