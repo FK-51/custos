@@ -230,14 +230,14 @@ public static class EvidenceText
         }
     }
 
-    /// <summary>範囲の、名前の付いたイベントと確認応答（バイナリの添付を伴うものを除く）。接続には、初めて出た順に番号を付ける。</summary>
+    /// <summary>範囲の、イベント（名前のないものは「?」）と確認応答（バイナリの添付は、そろったものを含む）。接続には、初めて出た順に番号を付ける。</summary>
     private static IEnumerable<Row> Rows(IReadOnlyList<Fact> facts, long from, long? to)
     {
         var names = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var message in facts.WithinRaw(from, to).OfType<MessageFact>())
         {
             var isAck = message.Channel == MessageChannel.Response;
-            if (message.Binary || !(isAck || message.IsNamed()))
+            if (!(isAck || message.Channel is MessageChannel.Event or MessageChannel.Request))
             {
                 continue;
             }

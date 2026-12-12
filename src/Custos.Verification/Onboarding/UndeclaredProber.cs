@@ -5,10 +5,9 @@ using Custos.Core.Judging;
 using Custos.Core.Onboarding;
 using Custos.Core.Results;
 using Custos.Core.Util;
-using Custos.Web.SocketIO.Adapter;
-using Custos.Web.Onboarding;
+using Custos.Core.Foundations;
 
-namespace Custos.Web.SocketIO.Onboarding;
+namespace Custos.Verification.Onboarding;
 
 /// <summary>
 /// 宣言なしで回る検査（設計書 第24.11節、作業指示書 タスク7）。判定器が動かした通信（いまのセッションの記録）と、観測の記録の両方に回す。
@@ -21,27 +20,28 @@ public static class UndeclaredProber
     private static readonly string[] SequenceSuffixes = ["seq", "sequence", "sequencenumber", "number", "num", "no", "index", "idx", "order", "turn", "round", "step"];
 
     /// <summary>回す。</summary>
-    public static async Task<IReadOnlyList<Finding>> RunAsync(Lab.Lab lab, ConfigSet config, Run run, IReadOnlyList<Observation> observations, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<Finding>> RunAsync(IPlatform platform, ConfigSet config, Run run, IReadOnlyList<Observation> observations, Func<Observation, IReadOnlyList<ObservedMessage>> messagesOf, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(observations);
+        ArgumentNullException.ThrowIfNull(messagesOf);
         var all = new List<Observation>(observations);
-        if (lab.HasState && !all.Any(o => o.Session == lab.State.SessionId && o.FromSeq <= 1))
+        if (platform.Foundation.HasSession && !all.Any(o => o.Session == platform.Foundation.SessionId && o.FromSeq <= 1))
         {
             // いまのセッションの記録全体（判定器が動かした通信）
-            all.Add(new Observation("session-" + lab.State.SessionId, "judges", null, lab.State.SessionId, lab.State.RecordsDir, 1, lab.Records.Activity().LastSeq, lab.State.StartedAt, DateTimeOffset.UtcNow, 0, null));
+            all.Add(new Observation("session-" + platform.Foundation.SessionId, "judges", null, platform.Foundation.SessionId, Path.Combine(platform.Workspace.RecordsDir, platform.Foundation.SessionId), 1, platform.Foundation.TrafficSeq(), platform.Foundation.SessionStartedAt, DateTimeOffset.UtcNow, 0, null, Observation.RawRange));
         }
 
         var findings = new List<Finding>();
         var report = new JsonObject();
         DbSchema? schema = null;
-        if (lab.HasState)
+        if (platform.Foundation.HasSession)
         {
             try
             {
-                schema = await SchemaReader.ReadAsync(lab, cancellationToken).ConfigureAwait(false);
+                schema = await platform.Foundation.ReadSchemaAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (CustosException e)
             {
@@ -53,17 +53,17 @@ public static class UndeclaredProber
         var credentialsAll = new List<CredentialCandidate>();
         foreach (var group in all.GroupBy(o => o.Session, StringComparer.Ordinal))
         {
-            var messages = group.SelectMany(WebOnboarding.ReadMessages).GroupBy(m => m.Seq).Select(g => g.First()).OrderBy(m => m.Seq).ToList();
+            var messages = group.SelectMany(messagesOf).GroupBy(m => m.Seq).Select(g => g.First()).OrderBy(m => m.Seq).ToList();
             var credentials = MessageAnalysis.Credentials(messages, schema);
             credentialsAll.AddRange(credentials);
             findings.AddRange(UndeclaredChecks.Run(messages, config, credentials));
             report[group.Key] = new JsonObject { ["messages"] = messages.Count, ["credentials"] = new JsonArray(credentials.Select(c => (JsonNode?)JsonValue.Create($"{c.Name}（{c.Strength}）")).ToArray()) };
         }
 
-        if (lab.HasState && schema != null)
+        if (platform.Foundation.HasSession && schema != null)
         {
-            findings.AddRange(await PredictableColumnsAsync(lab, config, schema, credentialsAll.Where(c => c.Source == "column").DistinctBy(c => c.Name).ToList(), cancellationToken).ConfigureAwait(false));
-            findings.AddRange(await StructureAsync(lab, schema, cancellationToken).ConfigureAwait(false));
+            findings.AddRange(await PredictableColumnsAsync(platform, config, schema, credentialsAll.Where(c => c.Source == "column").DistinctBy(c => c.Name).ToList(), cancellationToken).ConfigureAwait(false));
+            findings.AddRange(await StructureAsync(platform, schema, cancellationToken).ConfigureAwait(false));
         }
 
         report["findings"] = findings.Count;
@@ -73,7 +73,7 @@ public static class UndeclaredProber
     }
 
     /// <summary>DB の列の資格情報の候補を、予測できる秘密の検査にかける。security.yaml の state_keys にあれば不具合、なければ宣言待ち。</summary>
-    private static async Task<IReadOnlyList<Finding>> PredictableColumnsAsync(Lab.Lab lab, ConfigSet config, DbSchema schema, IReadOnlyList<CredentialCandidate> candidates, CancellationToken cancellationToken)
+    private static async Task<IReadOnlyList<Finding>> PredictableColumnsAsync(IPlatform platform, ConfigSet config, DbSchema schema, IReadOnlyList<CredentialCandidate> candidates, CancellationToken cancellationToken)
     {
         var findings = new List<Finding>();
         foreach (var candidate in candidates)
@@ -84,7 +84,7 @@ public static class UndeclaredProber
                 continue;
             }
 
-            var rows = await lab.QueryAsync($"SELECT {DbSchema.Quote(table.RowKey)}, {DbSchema.Quote(candidate.Column)} FROM {DbSchema.Quote(table.Name)} WHERE {DbSchema.Quote(candidate.Column)} IS NOT NULL", cancellationToken).ConfigureAwait(false);
+            var rows = await platform.Foundation.QueryAsync($"SELECT {DbSchema.Quote(table.RowKey)}, {DbSchema.Quote(candidate.Column)} FROM {DbSchema.Quote(table.Name)} WHERE {DbSchema.Quote(candidate.Column)} IS NOT NULL", cancellationToken).ConfigureAwait(false);
             var pairs = (rows["rows"] as JsonArray ?? []).OfType<JsonArray>().Select(r => (Entity: r[0]?.ToString() ?? string.Empty, Value: r.Count > 1 ? r[1]?.ToString() : null)).Where(p => p.Value != null).ToList();
             if (pairs.Count < 2)
             {
@@ -105,7 +105,7 @@ public static class UndeclaredProber
     }
 
     /// <summary>構造から決まる不変条件：外部キーの整合と、連番の欠け（候補。段階2）。</summary>
-    private static async Task<IReadOnlyList<Finding>> StructureAsync(Lab.Lab lab, DbSchema schema, CancellationToken cancellationToken)
+    private static async Task<IReadOnlyList<Finding>> StructureAsync(IPlatform platform, DbSchema schema, CancellationToken cancellationToken)
     {
         var findings = new List<Finding>();
         foreach (var table in schema.Tables.Where(t => !DbSchema.IsInternal(t.Name)))
@@ -114,14 +114,14 @@ public static class UndeclaredProber
             {
                 var to = DbSchema.Quote(string.IsNullOrEmpty(fk.To) ? "rowid" : fk.To);
                 var sql = $"SELECT COUNT(*) FROM {DbSchema.Quote(table.Name)} x LEFT JOIN {DbSchema.Quote(fk.Table)} y ON x.{DbSchema.Quote(fk.Column)} = y.{to} WHERE x.{DbSchema.Quote(fk.Column)} IS NOT NULL AND y.{to} IS NULL";
-                if (await CountAsync(lab, sql, cancellationToken).ConfigureAwait(false) is > 0 and var broken)
+                if (await CountAsync(platform, sql, cancellationToken).ConfigureAwait(false) is > 0 and var broken)
                 {
                     findings.Add(Finding.Create(UndeclaredChecks.Judge, "structure_foreign_key", Severity.High, 2, "integrity", $"{table.Name}.{fk.Column} が指す {fk.Table} の行がありません（{broken} 行。外部キーの整合）", sql, [], $"fk:{table.Name}.{fk.Column}"));
                 }
             }
         }
 
-        foreach (var stats in await SequencesAsync(lab, schema, cancellationToken).ConfigureAwait(false))
+        foreach (var stats in await SequencesAsync(platform, schema, cancellationToken).ConfigureAwait(false))
         {
             if (stats.BrokenGroups > 0)
             {
@@ -133,17 +133,17 @@ public static class UndeclaredProber
     }
 
     /// <summary>列ごとの空の数（NOT NULL の実態。下書きが使う）。</summary>
-    public static async Task<IReadOnlyList<ColumnStats>> ColumnsAsync(Lab.Lab lab, DbSchema schema, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<ColumnStats>> ColumnsAsync(IPlatform platform, DbSchema schema, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(schema);
         var result = new List<ColumnStats>();
         foreach (var table in schema.Tables.Where(t => !DbSchema.IsInternal(t.Name)))
         {
-            var rows = await CountAsync(lab, $"SELECT COUNT(*) FROM {DbSchema.Quote(table.Name)}", cancellationToken).ConfigureAwait(false);
+            var rows = await CountAsync(platform, $"SELECT COUNT(*) FROM {DbSchema.Quote(table.Name)}", cancellationToken).ConfigureAwait(false);
             foreach (var column in table.Columns.Where(c => c.PrimaryKey == 0))
             {
-                var nulls = await CountAsync(lab, $"SELECT COUNT(*) FROM {DbSchema.Quote(table.Name)} WHERE {DbSchema.Quote(column.Name)} IS NULL", cancellationToken).ConfigureAwait(false);
+                var nulls = await CountAsync(platform, $"SELECT COUNT(*) FROM {DbSchema.Quote(table.Name)} WHERE {DbSchema.Quote(column.Name)} IS NULL", cancellationToken).ConfigureAwait(false);
                 result.Add(new ColumnStats(table.Name, column.Name, rows, nulls));
             }
         }
@@ -152,9 +152,9 @@ public static class UndeclaredProber
     }
 
     /// <summary>連番の候補（名前が番号らしい整数の列を、外部キーの列ごとに並べたもの）と、欠けのある組の数。</summary>
-    public static async Task<IReadOnlyList<SequenceStats>> SequencesAsync(Lab.Lab lab, DbSchema schema, CancellationToken cancellationToken)
+    public static async Task<IReadOnlyList<SequenceStats>> SequencesAsync(IPlatform platform, DbSchema schema, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(schema);
         var result = new List<SequenceStats>();
         foreach (var table in schema.Tables.Where(t => !DbSchema.IsInternal(t.Name)))
@@ -177,8 +177,8 @@ public static class UndeclaredProber
                 var c = DbSchema.Quote(column.Name);
                 var g = DbSchema.Quote(group);
                 var t = DbSchema.Quote(table.Name);
-                var groups = await CountAsync(lab, $"SELECT COUNT(DISTINCT {g}) FROM {t}", cancellationToken).ConfigureAwait(false);
-                var broken = await CountAsync(lab, $"SELECT COUNT(*) FROM (SELECT {g} FROM {t} GROUP BY {g} HAVING COUNT(*) <> MAX({c}) - MIN({c}) + 1 OR COUNT(DISTINCT {c}) <> COUNT(*))", cancellationToken).ConfigureAwait(false);
+                var groups = await CountAsync(platform, $"SELECT COUNT(DISTINCT {g}) FROM {t}", cancellationToken).ConfigureAwait(false);
+                var broken = await CountAsync(platform, $"SELECT COUNT(*) FROM (SELECT {g} FROM {t} GROUP BY {g} HAVING COUNT(*) <> MAX({c}) - MIN({c}) + 1 OR COUNT(DISTINCT {c}) <> COUNT(*))", cancellationToken).ConfigureAwait(false);
                 result.Add(new SequenceStats(table.Name, column.Name, group, groups, broken));
             }
         }
@@ -186,9 +186,9 @@ public static class UndeclaredProber
         return result;
     }
 
-    private static async Task<long> CountAsync(Lab.Lab lab, string sql, CancellationToken cancellationToken)
+    private static async Task<long> CountAsync(IPlatform platform, string sql, CancellationToken cancellationToken)
     {
-        var result = await lab.QueryAsync(sql, cancellationToken).ConfigureAwait(false);
+        var result = await platform.Foundation.QueryAsync(sql, cancellationToken).ConfigureAwait(false);
         var value = (result["rows"] as JsonArray)?.OfType<JsonArray>().FirstOrDefault()?[0];
         return value is JsonValue v && v.TryGetValue<long>(out var n) ? n : long.TryParse(value?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
     }

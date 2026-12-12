@@ -190,6 +190,16 @@ public sealed class FactsJudgingTests
 
         public IAgentSandbox Sandbox => throw new InvalidOperationException("サンドボックスはない");
 
+        public bool HasSession => true;
+
+        public DateTimeOffset SessionStartedAt => DateTimeOffset.UnixEpoch;
+
+        public Task<Custos.Core.Onboarding.DbSchema> ReadSchemaAsync(CancellationToken cancellationToken) => throw new InvalidOperationException("DB はない");
+
+        public Task ExposeAsync(int hostPort, CancellationToken cancellationToken) => throw new InvalidOperationException("公開しない");
+
+        public Task UnexposeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
         public IPerformanceHost Performance => throw new InvalidOperationException("性能の計測はしない");
 
         public Task<IsolatedResult> ExecInAppAsync(IReadOnlyList<string> command, string? stdin, TimeSpan timeout, CancellationToken cancellationToken) => throw new InvalidOperationException("アプリはない");

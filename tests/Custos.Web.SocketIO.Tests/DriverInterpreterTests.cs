@@ -192,6 +192,80 @@ public sealed class DriverInterpreterTests
         }
     }
 
+    [Fact]
+    public async Task ObservedMessagesFromFactsMatchTheLegacyReader()
+    {
+        var traffic = Scenario();
+        var dir = Path.Combine(Path.GetTempPath(), "custos-driver-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // いままでの読み方：events.jsonl の行の番号の範囲（はじめから最後まで）
+            Directory.CreateDirectory(dir);
+            var seq = 0L;
+            File.WriteAllLines(Path.Combine(dir, "events.jsonl"), traffic.Legacy.Select(e =>
+            {
+                e.Seq = ++seq;
+                return RecordJson.Serialize(e);
+            }));
+            var legacyObservation = new Custos.Core.Onboarding.Observation("o", "test", null, "s", dir, 1, seq, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, 0, null);
+            var legacy = Adapter.WebOnboarding.ReadMessages(legacyObservation);
+
+            // 新しい読み方：事実の、生の記録の通し番号の範囲（はじめから最後まで）
+            await using var driver = new WebSocketIODriver(Context(traffic, dir));
+            var fromFacts = Custos.Verification.Onboarding.ObservedMessages.FromFacts(driver.Facts(0), 1, traffic.Raw[^1].Seq);
+
+            static string Key(Custos.Core.Onboarding.ObservedMessage m) => $"{m.Dir} {m.Kind} {m.Event} {m.Party} {FactJson.Canonical(m.Payload)}";
+            Assert.NotEmpty(legacy);
+            Assert.Contains(legacy, m => m.Kind == "ack");
+            Assert.Equal(legacy.Select(Key), fromFacts.Select(Key));
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task EvidenceRowsFromFactsMatchTheLegacyRows()
+    {
+        var traffic = Scenario();
+        var dir = Path.Combine(Path.GetTempPath(), "custos-driver-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // いままでの選び方：Socket.IO の event と ack の行。接続には、初めて出た順に番号を付ける
+            var names = new Dictionary<string, int>(StringComparer.Ordinal);
+            var legacy = traffic.Legacy.Where(e => e.Kind == "eio" && e.Sio is "event" or "ack").Select(e =>
+            {
+                var sid = e.Sid ?? "-";
+                if (!names.TryGetValue(sid, out var number))
+                {
+                    number = names.Count + 1;
+                    names[sid] = number;
+                }
+
+                var direction = e.Dir == "c2s" ? "→サーバー" : "←サーバー";
+                var name = e.Sio == "ack" ? "（確認応答）" : e.EventName ?? "?";
+                return $"接続{number} {direction} {name} {FactJson.Canonical(e.Args)}";
+            }).ToList();
+
+            await using var driver = new WebSocketIODriver(Context(traffic, dir));
+            var text = Custos.Verification.Calibration.EvidenceText.Build(driver.Facts(0), 0, null, 1_000_000);
+            var rows = text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => string.Join(' ', line.Split(' ').Skip(2))).ToList();
+            Assert.NotEmpty(legacy);
+            Assert.Equal(legacy, rows);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
     internal static DriverContext Context(Traffic traffic, string dir) => new(
         new ListRawRecords(traffic.Raw),
         new NoAgents(),

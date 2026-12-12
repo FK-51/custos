@@ -6,10 +6,10 @@ using Custos.Core.Onboarding;
 using Custos.Core.Results;
 using Custos.Core.Util;
 using Custos.Verification.Agents;
-using Custos.Web.SocketIO.Adapter;
 using Custos.Verification;
+using Custos.Core.Foundations;
 
-namespace Custos.Web.SocketIO.Onboarding;
+namespace Custos.Verification.Onboarding;
 
 /// <summary>
 /// 設定作成役（設計書 第12.6節の役割の表、第18.9節、第24.9〜24.10節、作業指示書 タスク10）。
@@ -39,9 +39,9 @@ public static class ConfigAuthor
     /// 動かす。agent が代役（scripted）なら AI を使わず null を返す（呼び出し側が決まった出力を使う）。
     /// 返り値は、書式を検査する前の JSON と、失敗の理由。
     /// </summary>
-    public static async Task<(JsonObject? Output, string? Error)> RunAsync(Lab.Lab lab, Run run, RoleAgent agent, string task, string prompt, string schema, bool readCode, CancellationToken cancellationToken)
+    public static async Task<(JsonObject? Output, string? Error)> RunAsync(IPlatform platform, Run run, RoleAgent agent, string task, string prompt, string schema, bool readCode, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(agent);
         if (agent.IsScripted)
@@ -49,7 +49,7 @@ public static class ConfigAuthor
             return (null, null);
         }
 
-        var launcher = AgentLaunchers.Create(lab.Platform(), agent.Agent);
+        var launcher = AgentLaunchers.Create(platform, agent.Agent);
         if (launcher.Unavailable() is { } reason)
         {
             return (null, reason);
@@ -76,20 +76,20 @@ public static class ConfigAuthor
     /// AI が遊ぶ観測（observe --driver ai）：画面だけを見せて遊ばせる。アプリのコードは見せない（道具を渡さない）。
     /// 毎手、画面の文字と押せる候補を渡し、どれを押すかを答えさせる。代役（scripted）は、まだ押していない最初の候補を押す。
     /// </summary>
-    public static async Task<Observation> PlayAsync(Lab.Lab lab, Run run, RoleAgent agent, TimeSpan duration, int maxSteps, Action<string> log, CancellationToken cancellationToken)
+    public static async Task<Observation> PlayAsync(IPlatform platform, Run run, RoleAgent agent, TimeSpan duration, int maxSteps, Action<string> log, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(lab);
+        ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(log);
         var id = Observation.NewId("ai");
-        var dir = Path.Combine(Observation.Root(lab.Workspace.DataDir), id);
+        var dir = Path.Combine(Observation.Root(platform.Workspace.DataDir), id);
         Directory.CreateDirectory(dir);
-        var from = lab.Records.Activity().LastSeq + 1;
+        var from = platform.Foundation.TrafficSeq() + 1;
         var started = DateTimeOffset.UtcNow;
-        var browser = await lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
+        var browser = await platform.Foundation.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
         string[] pages = ["ai-a", "ai-b"];
         foreach (var page in pages)
         {
-            await browser.CallAsync("page.open", new JsonObject { ["page"] = page, ["url"] = lab.PublicUrl.ToString() }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+            await browser.CallAsync("page.open", new JsonObject { ["page"] = page, ["url"] = ObservedMessages.Entry(platform).ToString() }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
         }
 
         var pressed = new HashSet<string>(StringComparer.Ordinal);
@@ -130,7 +130,7 @@ public static class ConfigAuthor
                 }
 
                 prompt.AppendLine("これまでの操作：" + string.Join(" / ", history.TakeLast(8)));
-                var (output, error) = await RunAsync(lab, run, agent, "play", prompt.ToString(), PlaySchema, readCode: false, cancellationToken).ConfigureAwait(false);
+                var (output, error) = await RunAsync(platform, run, agent, "play", prompt.ToString(), PlaySchema, readCode: false, cancellationToken).ConfigureAwait(false);
                 if (output == null)
                 {
                     log("設定作成役が答えませんでした（観測を止めます）：" + error);
@@ -166,11 +166,11 @@ public static class ConfigAuthor
 
             history.Add($"{page}:{target.Kind} \"{target.Text}\"");
             await File.AppendAllTextAsync(Path.Combine(dir, "actions.jsonl"), new JsonObject { ["step"] = steps, ["page"] = page, ["kind"] = target.Kind, ["text"] = target.Text, ["value"] = value, ["reason"] = reason }.ToJsonString() + "\n", cancellationToken).ConfigureAwait(false);
-            await lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            await platform.SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
         }
 
-        var observation = new Observation(id, "ai", null, lab.State.SessionId, lab.State.RecordsDir, from, lab.Records.Activity().LastSeq, started, DateTimeOffset.UtcNow, steps, $"設定作成役（{agent.Label}）が遊んだ");
-        observation.Save(lab.Workspace.DataDir);
+        var observation = new Observation(id, "ai", null, platform.Foundation.SessionId, Path.Combine(platform.Workspace.RecordsDir, platform.Foundation.SessionId), from, platform.Foundation.TrafficSeq(), started, DateTimeOffset.UtcNow, steps, $"設定作成役（{agent.Label}）が遊んだ", Observation.RawRange);
+        observation.Save(platform.Workspace.DataDir);
         return observation;
     }
 }

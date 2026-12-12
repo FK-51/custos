@@ -44,6 +44,21 @@ public interface IFoundation
     /// <summary>いまのセッションの名前（記録の置き場所の名前）。起動していなければ例外。</summary>
     string SessionId { get; }
 
+    /// <summary>検証環境が起動しているか（セッションがあるか）。</summary>
+    bool HasSession { get; }
+
+    /// <summary>いまのセッションを始めた時刻。起動していなければ例外。</summary>
+    DateTimeOffset SessionStartedAt { get; }
+
+    /// <summary>アプリの DB のスキーマ（表、列、外部キー）。</summary>
+    Task<Onboarding.DbSchema> ReadSchemaAsync(CancellationToken cancellationToken);
+
+    /// <summary>人間が遊んで観測する間だけ、利用者側の入口（Web なら記録用のプロキシ）を、ホストの 127.0.0.1 の hostPort に公開する。</summary>
+    Task ExposeAsync(int hostPort, CancellationToken cancellationToken);
+
+    /// <summary>公開をやめる。</summary>
+    Task UnexposeAsync(CancellationToken cancellationToken);
+
     /// <summary>いまのセッションの、利用者側の通信の生の記録の最後の通し番号（判定の範囲の起点に使う）。</summary>
     long TrafficSeq();
 

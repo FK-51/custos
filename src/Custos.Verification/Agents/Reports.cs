@@ -50,8 +50,8 @@ public sealed class ReportChecker : IReportChecker
                 .ToHashSet(StringComparer.Ordinal),
             StringComparer.Ordinal);
         var unmapped = actions.Select(a => a.User).Distinct(StringComparer.Ordinal).Where(u => !userSids.TryGetValue(u, out var s) || s.Count == 0).ToList();
-        // 利用者が送った名前の付いたイベント（バイナリの添付を伴うものを除く。いままでの記録の event と同じ）
-        var sent = messages.Where(m => m.Direction == MessageDirection.ToApp && m.IsNamed() && !m.Binary && !m.Connection.StartsWith("conn-", StringComparison.Ordinal)).ToList();
+        // 利用者が送った名前の付いたイベント（バイナリの添付がそろったものを含む。いままでの記録の event と同じ）
+        var sent = messages.Where(m => m.Direction == MessageDirection.ToApp && m.IsNamed() && !m.Connection.StartsWith("conn-", StringComparison.Ordinal)).ToList();
         var matched = 0;
         foreach (var action in actions)
         {

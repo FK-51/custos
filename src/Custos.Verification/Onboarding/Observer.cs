@@ -5,9 +5,9 @@ using System.Text.Json.Nodes;
 using Custos.Core.Onboarding;
 using Custos.Core.Util;
 using Custos.Verification;
-using Custos.Web.SocketIO.Adapter;
+using Custos.Core.Foundations;
 
-namespace Custos.Web.SocketIO.Onboarding;
+namespace Custos.Verification.Onboarding;
 
 /// <summary>
 /// 観測（custos observe。設計書 第24.10節の1、作業指示書 タスク5）。アプリを検証環境で動かし、通信をすべて記録する。
@@ -15,13 +15,13 @@ namespace Custos.Web.SocketIO.Onboarding;
 /// </summary>
 public sealed class Observer
 {
-    private readonly Lab.Lab _lab;
+    private readonly IPlatform _platform;
     private readonly Action<string> _log;
 
     /// <summary>作る。</summary>
-    public Observer(Lab.Lab lab, Action<string> log)
+    public Observer(IPlatform platform, Action<string> log)
     {
-        _lab = lab;
+        _platform = platform;
         _log = log;
     }
 
@@ -33,16 +33,16 @@ public sealed class Observer
     public async Task<Observation> ClickAsync(long seed, TimeSpan duration, int maxSteps, CancellationToken cancellationToken)
     {
         var id = Observation.NewId("clicker");
-        var dir = Path.Combine(Observation.Root(_lab.Workspace.DataDir), id);
+        var dir = Path.Combine(Observation.Root(_platform.Workspace.DataDir), id);
         Directory.CreateDirectory(dir);
         var actionsPath = Path.Combine(dir, "actions.jsonl");
-        var from = _lab.Records.Activity().LastSeq + 1;
+        var from = _platform.Foundation.TrafficSeq() + 1;
         var started = DateTimeOffset.UtcNow;
-        var browser = await _lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
+        var browser = await _platform.Foundation.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
         string[] pages = ["observer-a", "observer-b"];
         foreach (var page in pages)
         {
-            await browser.CallAsync("page.open", new JsonObject { ["page"] = page, ["url"] = _lab.PublicUrl.ToString() }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+            await browser.CallAsync("page.open", new JsonObject { ["page"] = page, ["url"] = ObservedMessages.Entry(_platform).ToString() }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
         }
 
         var policy = new ClickerPolicy(seed);
@@ -63,7 +63,7 @@ public sealed class Observer
             }
 
             idle = 0;
-            var before = _lab.Records.Activity().LastSeq;
+            var before = _platform.Foundation.TrafficSeq();
             string? error = null;
             try
             {
@@ -82,8 +82,8 @@ public sealed class Observer
                 error = e.Message.Length > 200 ? e.Message[..200] : e.Message;
             }
 
-            await _lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-            var after = _lab.Records.Activity().LastSeq;
+            await _platform.SettleAsync(TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            var after = _platform.Foundation.TrafficSeq();
             var line = new JsonObject
             {
                 ["step"] = steps,
@@ -98,8 +98,8 @@ public sealed class Observer
             await File.AppendAllTextAsync(actionsPath, line.ToJsonString() + "\n", cancellationToken).ConfigureAwait(false);
         }
 
-        var observation = new Observation(id, "clicker", seed, _lab.State.SessionId, _lab.State.RecordsDir, from, _lab.Records.Activity().LastSeq, started, DateTimeOffset.UtcNow, steps, idle >= pages.Length * 3 ? "押せる要素がなくなったので止めた" : null);
-        observation.Save(_lab.Workspace.DataDir);
+        var observation = new Observation(id, "clicker", seed, _platform.Foundation.SessionId, Path.Combine(_platform.Workspace.RecordsDir, _platform.Foundation.SessionId), from, _platform.Foundation.TrafficSeq(), started, DateTimeOffset.UtcNow, steps, idle >= pages.Length * 3 ? "押せる要素がなくなったので止めた" : null, Observation.RawRange);
+        observation.Save(_platform.Workspace.DataDir);
         _log($"観測 {id}：{steps} 回操作しました（記録 seq {from}〜{observation.ToSeq}）");
         return observation;
     }
@@ -113,32 +113,24 @@ public sealed class Observer
     {
         ArgumentNullException.ThrowIfNull(waitForEnd);
         var id = Observation.NewId("human");
-        var from = _lab.Records.Activity().LastSeq + 1;
+        var from = _platform.Foundation.TrafficSeq() + 1;
         var started = DateTimeOffset.UtcNow;
         var port = FreePort();
-        await _lab.ExposeProxyAsync(port, cancellationToken).ConfigureAwait(false);
+        await _platform.Foundation.ExposeAsync(port, cancellationToken).ConfigureAwait(false);
         try
         {
             await waitForEnd(new Uri($"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}/"), cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            await _lab.UnexposeProxyAsync(CancellationToken.None).ConfigureAwait(false);
+            await _platform.Foundation.UnexposeAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
-        var observation = new Observation(id, "human", null, _lab.State.SessionId, _lab.State.RecordsDir, from, _lab.Records.Activity().LastSeq, started, DateTimeOffset.UtcNow, 0, $"127.0.0.1:{port} に公開した");
-        observation.Save(_lab.Workspace.DataDir);
+        var observation = new Observation(id, "human", null, _platform.Foundation.SessionId, Path.Combine(_platform.Workspace.RecordsDir, _platform.Foundation.SessionId), from, _platform.Foundation.TrafficSeq(), started, DateTimeOffset.UtcNow, 0, $"127.0.0.1:{port} に公開した", Observation.RawRange);
+        observation.Save(_platform.Workspace.DataDir);
         return observation;
     }
 
-    /// <summary>観測の要約。</summary>
-    public static string Summarize(Observation observation)
-    {
-        ArgumentNullException.ThrowIfNull(observation);
-        var store = new Records.RecordStore(observation.RecordsDir);
-        var entries = store.Read(observation.FromSeq - 1).Where(e => e.Seq <= observation.ToSeq).Select(e => (e.Dir ?? string.Empty, e.EventName, e.Sid, e.Kind));
-        return ObservationSummary.Summarize(entries);
-    }
 
     private static int FreePort()
     {

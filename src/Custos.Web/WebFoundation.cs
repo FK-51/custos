@@ -37,6 +37,21 @@ public sealed class WebFoundation : IFoundation
     public string SessionId => _lab.State.SessionId;
 
     /// <inheritdoc />
+    public bool HasSession => _lab.HasState;
+
+    /// <inheritdoc />
+    public DateTimeOffset SessionStartedAt => _lab.State.StartedAt;
+
+    /// <inheritdoc />
+    public Task<Core.Onboarding.DbSchema> ReadSchemaAsync(CancellationToken cancellationToken) => Onboarding.SchemaReader.ReadAsync(_lab, cancellationToken);
+
+    /// <inheritdoc />
+    public Task ExposeAsync(int hostPort, CancellationToken cancellationToken) => _lab.ExposeProxyAsync(hostPort, cancellationToken);
+
+    /// <inheritdoc />
+    public Task UnexposeAsync(CancellationToken cancellationToken) => _lab.UnexposeProxyAsync(cancellationToken);
+
+    /// <inheritdoc />
     public long TrafficSeq() => RawLogReader.LastSeq(Path.Combine(_lab.State.RecordsDir, "raw.jsonl"));
 
     /// <inheritdoc />

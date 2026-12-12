@@ -21,8 +21,12 @@ public sealed record Observation(
     DateTimeOffset StartedAt,
     DateTimeOffset EndedAt,
     int Actions,
-    string? Note)
+    string? Note,
+    string? Range = null)
 {
+    /// <summary>Range の値：FromSeq と ToSeq が、基盤の生の通信の記録の通し番号（両端を含む）。null なら、いままでの記録（events.jsonl）の行の番号。</summary>
+    public const string RawRange = "raw";
+
     /// <summary>観測の置き場所。</summary>
     public static string Root(string dataDir) => Path.Combine(dataDir, "observations");
 
