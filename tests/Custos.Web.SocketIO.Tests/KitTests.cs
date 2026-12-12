@@ -300,6 +300,29 @@ public sealed class KitMutantTests
         Assert.True(mutants.Single(m => m.Id == "M16").InAppPartInProduction);
     }
 
+    [Theory]
+    [InlineData("alter_payload", """{"mode":"reverse_arrays","direction":"to_app"}""")]
+    [InlineData("drop_close", "{}")]
+    public void TheObservationInputsAndCloseExposeMutantsTheScenariosMiss(string kind, string parameters)
+    {
+        var (truth, facts) = Sample();
+        truth.Add(new TruthEvent(10, 0, "connect", Obj("""{"conn":"c3"}""")));
+        facts.Add(TestFacts.Opened(10, "k3", "c3", "kit-observe"));
+        var seq = 11L;
+        foreach (var input in KitRunner.ObservationInputs())
+        {
+            truth.Add(new TruthEvent(seq, 0, "recv", new JsonObject { ["conn"] = "c3", ["name"] = "kitEcho", ["payload"] = input.DeepClone(), ["request"] = false }));
+            facts.Add(TestFacts.Message(seq, "2026-01-01T00:00:00Z", "k3", MessageDirection.ToApp, MessageChannel.Event, "kitEcho", input.ToJsonString()) with { User = "kit-observe" });
+            seq++;
+        }
+
+        truth.Add(new TruthEvent(seq, 0, "disconnect", Obj("""{"conn":"c3","reason":"client namespace disconnect"}""")));
+        facts.Add(new ConnectionFact { Seq = seq, At = DateTimeOffset.UnixEpoch, Origin = new FactOrigin(RawStreams.Traffic, seq, seq), Connection = "k3", Event = ConnectionEvent.Closed, User = "kit-observe" });
+        Assert.Empty(KitRunner.CompareObservation(truth, facts, 0).Problems);
+        var mutated = KitMutants.Wrap(FactsOnlyDriver(facts), Mutant(kind, parameters)).Facts(0);
+        Assert.NotEmpty(KitRunner.CompareObservation(truth, mutated, 0).Problems);
+    }
+
     [Fact]
     public void EveryMutantReadFromYamlCanBeApplied()
     {

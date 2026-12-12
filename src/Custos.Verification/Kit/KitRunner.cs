@@ -231,6 +231,17 @@ public sealed class KitRunner
             await RunScenarioAsync(session, scenario, cancellationToken).ConfigureAwait(false);
         }
 
+        // 題材のシナリオだけでは出てこない形も見る（隠しの変異で見つけた不足）：複数の引数、配列、入れ子の入力と、接続を閉じること
+        var observer = new DriverUser("kit-observe");
+        var headers = await platform.Foundation.BrowserLikeHeadersAsync(cancellationToken).ConfigureAwait(false);
+        await platform.Driver.OpenAsync(observer, new OpenOptions(Headers: headers, Timeout: TimeSpan.FromSeconds(15)), cancellationToken).ConfigureAwait(false);
+        foreach (var payload in ObservationInputs())
+        {
+            await platform.Driver.SendAsync(observer, new DriverInput(MessageChannel.Event, session.Subject.ProbeEvent, payload), cancellationToken).ConfigureAwait(false);
+        }
+
+        await Task.Delay(300, cancellationToken).ConfigureAwait(false);
+        await platform.Driver.CloseAsync(observer, true, cancellationToken).ConfigureAwait(false);
         await platform.SettleAsync(TimeSpan.FromMilliseconds(600), TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
         await StateMarkAsync(session, cancellationToken).ConfigureAwait(false);
         var truth = TruthLog.Read(session.TruthPath, truthStart);
@@ -271,6 +282,14 @@ public sealed class KitRunner
             problems.Count == 0 ? $"真実の記録の出来事 {details["truth_events"]} 件が、すべて事実と一致しました" : $"一致しない点が {problems.Count} 件",
             problems.Take(50).ToList(), details);
     }
+
+    /// <summary>観測の正しさで、題材のシナリオのほかに送る入力（複数の引数、順のある配列、入れ子）。</summary>
+    public static IReadOnlyList<JsonArray> ObservationInputs() =>
+    [
+        new JsonArray(new JsonArray(1, 2, 3)),
+        new JsonArray(JsonValue.Create("a"), new JsonObject { ["b"] = new JsonArray(3, 2, 1) }, JsonValue.Create(7)),
+        new JsonArray(new JsonObject { ["nested"] = new JsonObject { ["list"] = new JsonArray(new JsonObject { ["k"] = 1 }, new JsonObject { ["k"] = 2 }), ["s"] = "text" } }),
+    ];
 
     /// <summary>真実の記録から、利用者（接続）ごとの最後の送信の値（events のどれかの、最初の引数に path を当てた値）。</summary>
     public static Dictionary<string, JsonNode?> ExpectedState(IReadOnlyList<TruthEvent> truth, IReadOnlyList<string> events, string path)
