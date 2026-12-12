@@ -235,6 +235,9 @@ public sealed record MessageFact : Fact
     /// <summary>生存確認や、通信路を保つための枠か（完了待ちの「動き」に数えない読み手がある）。</summary>
     public bool Keepalive { get; init; }
 
+    /// <summary>通信の方式（polling、websocket、http、grpc など。分からなければ null）。</summary>
+    public string? Transport { get; init; }
+
     /// <summary>プロトコルに固有の補足（判定器は読まない）。</summary>
     public IReadOnlyDictionary<string, string>? Meta { get; init; }
 

@@ -29,36 +29,10 @@ public sealed record HttpHead(
     }
 
     /// <summary>パス（クエリを除く）。</summary>
-    public string Path
-    {
-        get
-        {
-            var q = Target.IndexOf('?', StringComparison.Ordinal);
-            return q < 0 ? Target : Target[..q];
-        }
-    }
+    public string Path => HttpTarget.Path(Target);
 
     /// <summary>クエリの値。</summary>
-    public string? Query(string name)
-    {
-        var q = Target.IndexOf('?', StringComparison.Ordinal);
-        if (q < 0)
-        {
-            return null;
-        }
-
-        foreach (var part in Target[(q + 1)..].Split('&'))
-        {
-            var eq = part.IndexOf('=', StringComparison.Ordinal);
-            var key = eq < 0 ? part : part[..eq];
-            if (string.Equals(Uri.UnescapeDataString(key), name, StringComparison.Ordinal))
-            {
-                return eq < 0 ? string.Empty : Uri.UnescapeDataString(part[(eq + 1)..]);
-            }
-        }
-
-        return null;
-    }
+    public string? Query(string name) => HttpTarget.Query(Target, name);
 
     /// <summary>本文が chunked か。</summary>
     public bool IsChunked => Header("Transfer-Encoding")?.Contains("chunked", StringComparison.OrdinalIgnoreCase) == true;
@@ -396,5 +370,40 @@ public sealed class HttpMessageReader
                 throw new EndOfStreamException("行の途中で接続が閉じました");
             }
         }
+    }
+}
+
+/// <summary>HTTP の要求の対象（パスとクエリ）の読み方。基盤のプロキシとドライバが同じ読み方をする。</summary>
+public static class HttpTarget
+{
+    /// <summary>パス（クエリを除く）。</summary>
+    public static string Path(string target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        var q = target.IndexOf('?', StringComparison.Ordinal);
+        return q < 0 ? target : target[..q];
+    }
+
+    /// <summary>クエリの値（なければ null。値のない名前は空文字）。</summary>
+    public static string? Query(string target, string name)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        var q = target.IndexOf('?', StringComparison.Ordinal);
+        if (q < 0)
+        {
+            return null;
+        }
+
+        foreach (var part in target[(q + 1)..].Split('&'))
+        {
+            var eq = part.IndexOf('=', StringComparison.Ordinal);
+            var key = eq < 0 ? part : part[..eq];
+            if (string.Equals(Uri.UnescapeDataString(key), name, StringComparison.Ordinal))
+            {
+                return eq < 0 ? string.Empty : Uri.UnescapeDataString(part[(eq + 1)..]);
+            }
+        }
+
+        return null;
     }
 }

@@ -52,13 +52,24 @@ public interface IUserAgents
 }
 
 /// <summary>
-/// 管理側からアプリの制御の口（テスト用API など）を呼ぶ口。基盤が呼び出しを生の記録の control の流れに残す。
+/// 管理側からアプリを呼ぶ口。基盤が呼び出しを生の記録の control の流れに残す。
+/// port が Control なら制御の口（テスト用API のポート）、App ならアプリのポート（健康の確認の握手など）。
 /// 応答は status と body（JSON。読めなければ text）。
 /// </summary>
 public interface IManagementChannel
 {
     /// <summary>呼ぶ。</summary>
-    Task<ManagementResponse> RequestAsync(string method, string path, JsonObject? body, TimeSpan timeout, CancellationToken cancellationToken);
+    Task<ManagementResponse> RequestAsync(ManagementPort port, string method, string path, JsonObject? body, TimeSpan timeout, CancellationToken cancellationToken);
+}
+
+/// <summary>管理側から呼ぶアプリのポート。</summary>
+public enum ManagementPort
+{
+    /// <summary>制御の口（テスト用API。テスト用ビルドだけにある）。</summary>
+    Control,
+
+    /// <summary>アプリが利用者に向けて待ち受けるポート（管理側のネットワークから直接）。</summary>
+    App,
 }
 
 /// <summary>管理側からの呼び出しの応答。Seq は control の流れに残した通し番号。</summary>
