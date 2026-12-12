@@ -81,8 +81,17 @@ public interface IDriver : IAsyncDisposable
     /// <summary>時計を操作する（control.clock）。宣言していなければ例外。</summary>
     Task<ControlFact> ClockAsync(ClockCommand command, CancellationToken cancellationToken);
 
-    /// <summary>乱数の種を決める（control.seed）。宣言していなければ例外。</summary>
-    Task<ControlFact> SeedAsync(string seed, CancellationToken cancellationToken);
+    /// <summary>
+    /// 乱数の種を決める（control.seed）。seed が null なら、本物の乱数に戻す。sample が 1 以上なら、その種で出る乱数の見本を返す
+    /// （ControlFact.Data の samples。アプリに渡る乱数の列は変えない）。宣言していなければ例外。
+    /// </summary>
+    Task<ControlFact> SeedAsync(string? seed, int sample, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// アプリの中の部品（あれば）の宣言を読む：部品が応答したか、部品の契約の版、宣言した能力。ControlSeq は管理側の呼び出しの記録の番号
+    /// （基盤の記録と突き合わせる）。部品のないドライバは Present を false にする。
+    /// </summary>
+    Task<DriverPartReport> InAppPartAsync(CancellationToken cancellationToken);
 
     /// <summary>アプリの中の異常を切り替える（control.faults）。宣言していなければ例外。sticky なら、リセットの後も有効にし直す。</summary>
     Task<ControlFact> FaultAsync(string name, bool enabled, bool sticky, CancellationToken cancellationToken);
@@ -185,14 +194,24 @@ public static class DriverCapabilities
 /// <summary>
 /// ドライバが基盤に渡すもの。UserAgentImage は利用者として話す部品（コンテナ）の作り方、InAppPart はテスト用ビルドに入れるアプリの中の部品の置き場所、
 /// ProtocolPaths は利用者側の通信のうち、このプロトコルが使う経路（基盤が生の記録に本文を残す範囲の目安）、
-/// BlockedPaths は利用者側から使わせない経路（テスト用APIなど。基盤のプロキシが遮断する）。
+/// BlockedPaths は利用者側から使わせない経路（テスト用APIなど。基盤のプロキシが遮断する）、
+/// Transports は接続の方式（<see cref="OpenOptions.Transport"/> に渡せる値。適合テストは方式ごとに記録を確かめる）、
+/// InAppEndpoints はアプリの中の部品の口（「GET /__verify/capabilities」の形。本番用ビルドで応答しないことを基盤が確かめる）。
 /// </summary>
 public sealed record DriverDeployment(
     string? UserAgentProject,
     string? UserAgentDockerfile,
     string? InAppPart,
     IReadOnlyList<string> ProtocolPaths,
-    IReadOnlyList<string> BlockedPaths);
+    IReadOnlyList<string> BlockedPaths,
+    IReadOnlyList<string>? Transports = null,
+    IReadOnlyList<string>? InAppEndpoints = null);
+
+/// <summary>
+/// アプリの中の部品の宣言（<see cref="IDriver.InAppPartAsync"/>）。Status は部品の応答の状態（応答がなければ 0）、ProtocolVersion は部品の契約の版、
+/// Declaration は部品が返した宣言の中身。
+/// </summary>
+public sealed record DriverPartReport(bool Present, int Status, string? ProtocolVersion, JsonNode? Declaration, long? ControlSeq);
 
 /// <summary>
 /// AI の役（探索役、攻撃役）の指示に入れる、プロトコルの使い方の断片。ClientUsage はアプリと話すスクリプトの書き方（1文）、

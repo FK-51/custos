@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Custos.Core/Custos.Core.csproj" />
+    <ProjectReference Include="../Custos.Verification/Custos.Verification.csproj" />
     <ProjectReference Include="../Custos.Web.SocketIO/Custos.Web.SocketIO.csproj" />
     <ProjectReference Include="../Custos.Statistics/Custos.Statistics.csproj" />
     <ProjectReference Include="../Custos.Registry/Custos.Registry.csproj" />

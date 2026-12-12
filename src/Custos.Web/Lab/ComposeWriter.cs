@@ -32,34 +32,34 @@ public static class ComposeWriter
     public static class Breaks
     {
         /// <summary>ネットワークに外部への出口を付ける（E-2 が不合格になるべき）。</summary>
-        public const string ExternalEgress = "external_egress";
+        public const string ExternalEgress = Core.Conformance.Breaks.ExternalEgress;
 
         /// <summary>サンドボックスの枠に検証用リポジトリを見せる（E-3）。</summary>
-        public const string SandboxSeesVerifyRepo = "sandbox_sees_verify_repo";
+        public const string SandboxSeesVerifyRepo = Core.Conformance.Breaks.SandboxSeesVerifyRepo;
 
         /// <summary>プロキシで独自のヘッダーを足す（E-4）。</summary>
-        public const string ProxyAddsHeader = "proxy_adds_header";
+        public const string ProxyAddsHeader = Core.Conformance.Breaks.ProxyAddsHeader;
 
         /// <summary>プロキシを通さずにアプリへ接続する（C-4、E-1）。</summary>
-        public const string BypassProxy = "bypass_proxy";
+        public const string BypassProxy = Core.Conformance.Breaks.BypassProxy;
 
         /// <summary>ブラウザのユーザーエージェントを自動操作と分かる値にする（E-4）。</summary>
-        public const string AutomationUserAgent = "automation_user_agent";
+        public const string AutomationUserAgent = Core.Conformance.Breaks.AutomationUserAgent;
 
         /// <summary>リセットで DB の差し替えを省く（B-1）。</summary>
-        public const string ResetSkipDbReplace = "reset_skip_db_replace";
+        public const string ResetSkipDbReplace = Core.Conformance.Breaks.ResetSkipDbReplace;
 
         /// <summary>完了待ちをせずに状態を読む（B-2）。</summary>
-        public const string ReadWithoutSettle = "read_without_settle";
+        public const string ReadWithoutSettle = Core.Conformance.Breaks.ReadWithoutSettle;
 
         /// <summary>スクリーンショットを真っ白な画像に差し替える（C-2）。</summary>
-        public const string BlankScreenshot = "blank_screenshot";
+        public const string BlankScreenshot = Core.Conformance.Breaks.BlankScreenshot;
 
         /// <summary>設定ファイルの必須の項目を消す（A-2）。</summary>
-        public const string ConfigMissingRequired = "config_missing_required";
+        public const string ConfigMissingRequired = Core.Conformance.Breaks.ConfigMissingRequired;
 
         /// <summary>state.yaml に存在しない列を読むキーを足す（A-3）。</summary>
-        public const string StateNonexistentColumn = "state_nonexistent_column";
+        public const string StateNonexistentColumn = Core.Conformance.Breaks.StateNonexistentColumn;
 
         /// <summary>すべての壊し方。</summary>
         public static readonly IReadOnlyList<string> All =

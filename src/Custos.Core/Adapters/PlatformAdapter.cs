@@ -24,8 +24,11 @@ public interface IPlatformAdapter : IAsyncDisposable
     /// <summary>検証環境（ライフサイクル、観測、操作。第14.1節）。</summary>
     IVerificationEnvironment Environment { get; }
 
-    /// <summary>適合テスト（第14.3節、第17章）。</summary>
-    IConformanceSuite Conformance { get; }
+    /// <summary>
+    /// 共通コアの部品が使う検証環境（基盤とドライバ）。適合テストは共通コアが、この上で組み立てる（アダプタは適合テストを持たない。
+    /// アダプタ適合キットの作業指示書 タスク5）。
+    /// </summary>
+    Foundations.IPlatform Platform { get; }
 
     /// <summary>段階1の機械判定。対応しなければ null。</summary>
     IMachineJudging? Judging { get; }

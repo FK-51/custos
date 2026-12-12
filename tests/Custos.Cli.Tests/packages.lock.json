@@ -170,6 +170,7 @@
           "Custos.Core": "[0.1.0, )",
           "Custos.Registry": "[0.1.0, )",
           "Custos.Statistics": "[0.1.0, )",
+          "Custos.Verification": "[0.1.0, )",
           "Custos.Web.SocketIO": "[0.1.0, )"
         }
       },

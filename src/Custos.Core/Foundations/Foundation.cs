@@ -47,6 +47,27 @@ public interface IFoundation
     /// <summary>検証環境が起動しているか（セッションがあるか）。</summary>
     bool HasSession { get; }
 
+    /// <summary>いまのビルドの種類（test：テスト用ビルド、production：本番用ビルド）。起動していなければ例外。</summary>
+    string BuildKind { get; }
+
+    /// <summary>適合テストの、プラットフォーム群に固有の項目と壊し方。</summary>
+    Conformance.IFoundationConformance Conformance { get; }
+
+    /// <summary>プロキシを通さないアプリの入口（わざと壊す確認の bypass_proxy で、利用者が直接つなぐ先）。なければ null。</summary>
+    Uri? DirectUrl { get; }
+
+    /// <summary>アプリの DB の表ごとの内容のハッシュ（content：表の名前から内容のハッシュ、tables：表ごとの行数）。</summary>
+    Task<JsonObject> DbHashAsync(CancellationToken cancellationToken);
+
+    /// <summary>アプリの出力（toStandardError なら標準エラー）に1行を書く（ログを集める仕組みの確認、判定器の陽性の確認）。</summary>
+    Task<IsolatedResult> WriteAppOutputAsync(string line, bool toStandardError, CancellationToken cancellationToken);
+
+    /// <summary>アプリのプロセスを強制的に止める（判定器の陽性の確認：落ちたことの検知）。</summary>
+    Task KillAppAsync(CancellationToken cancellationToken);
+
+    /// <summary>管理側からアプリへの呼び出しの記録（通し番号が sinceSeq より後）。ドライバの制御の報告と突き合わせる。</summary>
+    IReadOnlyList<ManagementCall> ManagementCalls(long sinceSeq);
+
     /// <summary>いまのセッションを始めた時刻。起動していなければ例外。</summary>
     DateTimeOffset SessionStartedAt { get; }
 
@@ -77,6 +98,9 @@ public interface IFoundation
     /// <summary>アプリの DB の、整合の取れた複製を作り、ホストでの場所を返す（使い終わったら呼び出し側が消す）。</summary>
     Task<string> DbCopyAsync(CancellationToken cancellationToken);
 
+    /// <summary>アプリの DB の複製を作り、複製にだけ SQL を当ててから、ホストでの場所を返す（判定器の陽性の確認。使い終わったら呼び出し側が消す）。</summary>
+    Task<string> DbCopyAsync(string apply, CancellationToken cancellationToken);
+
     /// <summary>読み取り専用の SQL（DB の読み取り）。返り値は columns と rows。</summary>
     Task<JsonObject> QueryAsync(string sql, CancellationToken cancellationToken);
 
@@ -85,6 +109,11 @@ public interface IFoundation
 
     /// <summary>ブラウザ（画面の操作と読み取り。page.* の RPC）。automationUserAgent は、わざと壊す確認（自動操作を示すユーザーエージェント）。</summary>
     Task<IAgentSession> BrowserAsync(int index, bool automationUserAgent, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// 通常のブラウザと同じヘッダー（段階0の指示書 制約5）。ユーザーエージェントは、ブラウザの部品が使う値と同じにする。利用者の接続に付ける。
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string>> BrowserLikeHeadersAsync(CancellationToken cancellationToken);
 
     /// <summary>このセッションの侵入のフラグ（なければ null）。</summary>
     string? SecretFlag();
@@ -175,6 +204,9 @@ public interface IPerformanceHost
     /// <summary>ホストの CPU の数。</summary>
     Task<int> HostCpuCountAsync(CancellationToken cancellationToken);
 }
+
+/// <summary>管理側からアプリへの呼び出しの記録（<see cref="IFoundation.ManagementCalls"/>）。Port は control（アプリの中の部品）か app（アプリの口）。</summary>
+public sealed record ManagementCall(long Seq, string Port, string Method, string Path, int Status);
 
 /// <summary>資源の制限の読み取り（<see cref="IPerformanceHost.ReadProfileAsync"/>）。</summary>
 public sealed record ProfileReadings(string Cgroup, string Tc);

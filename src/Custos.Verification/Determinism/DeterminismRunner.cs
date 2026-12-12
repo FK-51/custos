@@ -122,7 +122,7 @@ public sealed class DeterminismRunner
         var startRaw = _platform.Foundation.TrafficSeq();
         if (driver.Declaration.Has(DriverCapabilities.ControlSeed))
         {
-            await driver.SeedAsync(seed.ToString(CultureInfo.InvariantCulture), cancellationToken).ConfigureAwait(false);
+            await driver.SeedAsync(seed.ToString(CultureInfo.InvariantCulture), 0, cancellationToken).ConfigureAwait(false);
         }
 
         if (driver.Declaration.Has(DriverCapabilities.ControlClock))

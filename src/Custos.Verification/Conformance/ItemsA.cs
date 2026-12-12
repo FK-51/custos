@@ -2,15 +2,15 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Custos.Core.Conformance;
 using Custos.Core.Config;
+using Custos.Core.Drivers;
+using Custos.Core.Facts;
 using Custos.Core.Util;
-using Custos.Web.Lab;
 using Custos.Verification.State;
-using Custos.Web.SocketIO.Adapter;
 
-namespace Custos.Web.SocketIO.Conformance;
+namespace Custos.Verification.Conformance;
 
 /// <summary>A-1：能力の宣言が読めて、プロトコルのバージョンが互換であること。</summary>
-public sealed class A1Capabilities : WebItem
+public sealed class A1Capabilities : CoreItem
 {
     /// <inheritdoc />
     public override ConformanceItemInfo Info { get; } = new("A-1", ConformanceCategory.A, ItemKind.Required, "共通", "能力の宣言が読めて、プロトコルのバージョンが互換", "第17.3節 A、第14.8節");
@@ -35,24 +35,41 @@ public sealed class A1Capabilities : WebItem
                 : Fail("能力の版の形が誤っています：" + string.Join(", ", bad));
         }
 
-        var lab = LabOf(context);
-        if (lab.State.BuildKind != "test")
+        var platform = PlatformOf(context);
+        var build = platform.Foundation.BuildKind;
+        if (build != "test")
         {
             // 本番用ビルドにはテスト用APIを入れない（第14.9節。E-5 で確かめる）。能力の宣言は、テスト用ビルドで読む
-            var declared = Write(context, "a1-capabilities", new JsonObject { ["test_api"] = "http", ["build"] = lab.State.BuildKind, ["note"] = "本番用ビルドのため、テスト用APIの能力はテスト用ビルド（custos up --build test）で読む" });
+            var declared = Write(context, "a1-capabilities", new JsonObject { ["test_api"] = "http", ["build"] = build, ["note"] = "本番用ビルドのため、テスト用APIの能力はテスト用ビルド（custos up --build test）で読む" });
             return Pass("app.yaml の test_api: http を読みました。本番用ビルドなので、テスト用APIの能力の宣言はテスト用ビルドで確かめます", [new Evidence("宣言", Rel(context, declared))]);
         }
 
-        var ops = await lab.OpsAsync(cancellationToken).ConfigureAwait(false);
-        var response = await ops.CallObjectAsync("http.request", new JsonObject { ["url"] = $"http://app:{app.TestApiPort.ToString(CultureInfo.InvariantCulture)}/__verify/capabilities" }, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
-        var evidence = Write(context, "a1-capabilities", response);
-        if (response["status"]?.GetValue<int>() != 200)
+        // ドライバの宣言（契約の版）と、アプリの中の部品の宣言（ドライバが読む）。部品の応答は、基盤の管理側の呼び出しの記録と突き合わせる
+        var driver = platform.Driver;
+        var part = await driver.InAppPartAsync(cancellationToken).ConfigureAwait(false);
+        var evidence = Write(context, "a1-capabilities", new JsonObject
         {
-            return Fail($"テスト用APIの能力の宣言を読めません（{response["status"] ?? response["error"]}）", [new Evidence("応答", Rel(context, evidence))]);
+            ["driver"] = driver.Declaration.Name,
+            ["driver_protocol_version"] = driver.Declaration.ProtocolVersion,
+            ["capabilities"] = new JsonArray(driver.Declaration.Capabilities.Select(c => (JsonNode?)JsonValue.Create($"{c.Name}@{c.Version.ToString(CultureInfo.InvariantCulture)}")).ToArray()),
+            ["in_app_part"] = new JsonObject { ["present"] = part.Present, ["status"] = part.Status, ["protocol_version"] = part.ProtocolVersion, ["declaration"] = part.Declaration?.DeepClone(), ["control_seq"] = part.ControlSeq },
+        });
+        if (driver.Declaration.ProtocolVersion != DriverDeclaration.CurrentProtocolVersion)
+        {
+            return Fail($"ドライバの契約の版が互換ではありません（ドライバ {driver.Declaration.ProtocolVersion}、フレームワーク {DriverDeclaration.CurrentProtocolVersion}）", [new Evidence("宣言", Rel(context, evidence))]);
         }
 
-        var body = JsonNode.Parse(response["body"]?.GetValue<string>() ?? "{}");
-        var version = body?["protocol_version"]?.GetValue<string>() ?? string.Empty;
+        if (!part.Present || part.Status != 200)
+        {
+            return Fail($"テスト用APIの能力の宣言を読めません（{(part.Present ? part.Status.ToString(CultureInfo.InvariantCulture) : "ドライバにアプリの中の部品がない")}）", [new Evidence("応答", Rel(context, evidence))]);
+        }
+
+        if (CrossCheckControl(context, part.ControlSeq, "アプリの中の部品の宣言") is { } mismatch)
+        {
+            return Fail(mismatch, [new Evidence("応答", Rel(context, evidence))]);
+        }
+
+        var version = part.ProtocolVersion ?? string.Empty;
         var compatible = version.Split('.')[0] == FrameworkInfo.ProtocolVersion.Split('.')[0];
         return compatible
             ? Pass($"テスト用APIの能力の宣言を読みました（プロトコル {version}）", [new Evidence("応答", Rel(context, evidence))])
@@ -63,7 +80,7 @@ public sealed class A1Capabilities : WebItem
 }
 
 /// <summary>A-2：設定ファイルが書式に適合していること。</summary>
-public sealed class A2ConfigFormat : WebItem
+public sealed class A2ConfigFormat : CoreItem
 {
     /// <inheritdoc />
     public override ConformanceItemInfo Info { get; } = new("A-2", ConformanceCategory.A, ItemKind.Required, "共通", "設定ファイルが書式（第18章）に適合", "第17.3節 A、第18.1節");
@@ -73,7 +90,7 @@ public sealed class A2ConfigFormat : WebItem
     {
         ArgumentNullException.ThrowIfNull(context);
         var dir = context.Config.Directory;
-        if (context.IsBroken(ComposeWriter.Breaks.ConfigMissingRequired))
+        if (context.IsBroken(Breaks.ConfigMissingRequired))
         {
             // わざと壊す確認：設定の複製から、必須の項目（app.yaml の name）を消す
             dir = Path.Combine(Path.GetTempPath(), "custos-break-" + Guid.NewGuid().ToString("N"));
@@ -102,7 +119,7 @@ public sealed class A2ConfigFormat : WebItem
 }
 
 /// <summary>A-3：状態スキーマの各キーが実際に読めて、型が一致すること（Web なら各 SQL が実行できること）。</summary>
-public sealed class A3StateReadable : WebItem
+public sealed class A3StateReadable : CoreItem
 {
     /// <inheritdoc />
     public override ConformanceItemInfo Info { get; } = new("A-3", ConformanceCategory.A, ItemKind.Required, "共通", "状態スキーマの各キーが読めて、型が一致", "第17.3節 A、段階0の指示書 タスク7");
@@ -111,9 +128,9 @@ public sealed class A3StateReadable : WebItem
     public override async Task<ItemResult> RunAsync(ConformanceContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var lab = LabOf(context);
+        var platform = PlatformOf(context);
         var config = context.Config;
-        if (context.IsBroken(ComposeWriter.Breaks.StateNonexistentColumn))
+        if (context.IsBroken(Breaks.StateNonexistentColumn))
         {
             // わざと壊す確認：存在しない列を読むキーを足す
             var keys = new Dictionary<string, StateKey>(config.State.Keys, StringComparer.Ordinal)
@@ -135,9 +152,9 @@ public sealed class A3StateReadable : WebItem
             }
         }
 
-        var reader = new StateReader(lab.Platform());
+        var reader = new StateReader(platform);
         var needsBrowser = config.State.Keys.Values.Any(k => k.Source is DomSource);
-        var browser = needsBrowser ? await AgentAsync(context, "browser", cancellationToken).ConfigureAwait(false) : null;
+        var browser = needsBrowser ? await BrowserAsync(context, cancellationToken).ConfigureAwait(false) : null;
         var results = await reader.ReadAsync(config.State.Keys.Values.ToList(), browser, "main", cancellationToken).ConfigureAwait(false);
         var report = new JsonArray(results.Select(r => (JsonNode?)StateReader.ToJson(r)).ToArray());
         evidence.Add(new Evidence("読み取りの結果", Rel(context, Write(context, "a3-state", report))));
@@ -165,7 +182,7 @@ public sealed class A3StateReadable : WebItem
 }
 
 /// <summary>A-4：権威マップや不変条件で参照しているキーが、状態スキーマに実在すること。</summary>
-public sealed class A4References : WebItem
+public sealed class A4References : CoreItem
 {
     /// <inheritdoc />
     public override ConformanceItemInfo Info { get; } = new("A-4", ConformanceCategory.A, ItemKind.Required, "共通", "参照しているキーが状態スキーマに実在", "第17.3節 A、第14.8節");
@@ -185,7 +202,7 @@ public sealed class A4References : WebItem
 }
 
 /// <summary>A-5（能力依存）：宣言した能力ごとに、実際に動くかの確認。</summary>
-public sealed class A5DeclaredCapabilities : WebItem
+public sealed class A5DeclaredCapabilities : CoreItem
 {
     /// <inheritdoc />
     public override ConformanceItemInfo Info { get; } = new("A-5", ConformanceCategory.A, ItemKind.Capability, "共通", "宣言した能力ごとに、実際に動く", "第17.3節 A", "test_api");
@@ -200,27 +217,42 @@ public sealed class A5DeclaredCapabilities : WebItem
             return Skip("テスト用APIを宣言していない（test_api: none）");
         }
 
-        var ops = await LabOf(context).OpsAsync(cancellationToken).ConfigureAwait(false);
+        // 宣言した能力（app.yaml の test_api）を、ドライバの制御で動かし、基盤の管理側の呼び出しの記録と突き合わせる
+        var platform = PlatformOf(context);
+        var driver = platform.Driver;
         var results = new JsonObject();
         var failed = new List<string>();
-        foreach (var (method, path, body) in new[] { ("POST", "/__verify/settle", "{\"timeout_ms\":5000}"), ("POST", "/__verify/reset", "{}"), ("GET", "/__verify/faults", (string?)null) })
+        if (!driver.Declaration.Has(DriverCapabilities.ControlSettle) || !driver.Declaration.Has(DriverCapabilities.ControlFaults))
         {
-            var response = await ops.CallObjectAsync("http.request", new JsonObject
+            failed.Add($"ドライバが完了待ちと異常の切り替えを宣言していない（ビルド {platform.Foundation.BuildKind}）");
+        }
+        else
+        {
+            var settle = await driver.SettleAsync(TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+            var settleSeq = settle.Origin.Stream == RawStreams.Control ? settle.Origin.Last : (long?)null;
+            results["settle"] = new JsonObject { ["ok"] = settle.Ok, ["detail"] = settle.Detail, ["control_seq"] = settleSeq };
+            if (!settle.Ok)
             {
-                ["url"] = $"http://app:{app.TestApiPort.ToString(CultureInfo.InvariantCulture)}{path}",
-                ["method"] = method,
-                ["body"] = body,
-            }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-            results[path] = response;
-            if (response["status"]?.GetValue<int>() != 200)
+                failed.Add("完了待ち：" + settle.Detail);
+            }
+            else if (CrossCheckControl(context, settleSeq, "完了待ち") is { } settleMismatch)
             {
-                failed.Add($"{method} {path} → {response["status"] ?? response["error"]}");
+                failed.Add(settleMismatch);
+            }
+
+            var before = platform.Foundation.ManagementCalls(0).Select(c => c.Seq).DefaultIfEmpty(0).Max();
+            var faults = await driver.FaultsAsync(cancellationToken).ConfigureAwait(false);
+            var calls = platform.Foundation.ManagementCalls(before);
+            results["faults"] = new JsonObject { ["count"] = faults.Count, ["calls"] = new JsonArray(calls.Select(c => (JsonNode?)JsonValue.Create($"{c.Method} {c.Path} {c.Status.ToString(CultureInfo.InvariantCulture)}")).ToArray()) };
+            if (calls.Count == 0 || calls.Any(c => c.Status != 200))
+            {
+                failed.Add("異常の一覧：基盤の記録で、管理側の呼び出しが成功していない");
             }
         }
 
         var evidence = Write(context, "a5-capabilities", results);
         return failed.Count == 0
-            ? Pass("テスト用APIの settle、reset、faults が応答しました", [new Evidence("応答", Rel(context, evidence))])
+            ? Pass("テスト用APIの settle と faults が応答しました（基盤の記録でも成功）", [new Evidence("応答", Rel(context, evidence))])
             : Fail("動かない能力があります：" + string.Join("、", failed), [new Evidence("応答", Rel(context, evidence))]);
     }
 }

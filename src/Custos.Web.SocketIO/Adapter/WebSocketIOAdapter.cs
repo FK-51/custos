@@ -12,7 +12,6 @@ using Custos.Core.Util;
 using Custos.Drivers.WebSocketIO;
 using Custos.Drivers.WebSocketIO.Wire;
 using Custos.Web.Drivers;
-using Custos.Web.SocketIO.Conformance;
 using Custos.Web.Docker;
 using Custos.Web.Lab;
 using Custos.Verification.Scenarios;
@@ -48,7 +47,6 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter, IPlatform
         Log = log;
         _dockerHost = dockerHost;
         Environment = new WebEnvironment(this);
-        Conformance = new WebConformanceSuite(this);
         Judging = new WebJudging(this);
         Reproduction = new WebReproduction(this);
         Agents = new WebAgentRoles(this);
@@ -67,7 +65,7 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter, IPlatform
     public IVerificationEnvironment Environment { get; }
 
     /// <inheritdoc />
-    public IConformanceSuite Conformance { get; }
+    public IPlatform Platform => this;
 
     /// <inheritdoc />
     public IMachineJudging? Judging { get; }
@@ -124,7 +122,7 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter, IPlatform
     }
 
     /// <inheritdoc />
-    IFoundation IPlatform.Foundation => _foundation ??= new WebFoundation(Lab);
+    IFoundation IPlatform.Foundation => _foundation ??= new WebFoundation(Lab, Log);
 
     /// <inheritdoc />
     IDriver IPlatform.Driver => CurrentDriver ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
@@ -336,45 +334,4 @@ internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnosti
 
     private EnvironmentInfo Info(LabState state) =>
         new(state.Project, state.SessionId, state.BuildKind, state.AppImage, state.RecordsDir, state.Breakage, state.Profile, _adapter.Lab.PublicUrl);
-}
-
-/// <summary>適合テスト（A〜F。項目は <see cref="WebConformance"/>）。</summary>
-internal sealed class WebConformanceSuite : IConformanceSuite
-{
-    private readonly WebSocketIOAdapter _adapter;
-
-    public WebConformanceSuite(WebSocketIOAdapter adapter)
-    {
-        _adapter = adapter;
-    }
-
-    public IReadOnlyList<string> Breakages => ComposeWriter.Breaks.All;
-
-    public IReadOnlyDictionary<string, IReadOnlyList<string>> BreakageExpectations => WebConformance.BreakageExpectations;
-
-    public IReadOnlyList<IConformanceItem> Items() => WebConformance.Items();
-
-    /// <summary>壊し方に合わせて環境を作り直す（ネットワークやマウントを変える壊し方だけ）。</summary>
-    public async Task PrepareAsync(IReadOnlySet<string> breakage, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(breakage);
-        var lab = _adapter.Lab;
-        var needed = breakage.Where(b => ComposeWriter.Breaks.NeedRecreate.Contains(b)).Order(StringComparer.Ordinal).ToList();
-        var current = lab.HasState ? lab.State.Breakage.Where(b => ComposeWriter.Breaks.NeedRecreate.Contains(b)).Order(StringComparer.Ordinal).ToList() : null;
-        if (current != null && current.SequenceEqual(needed, StringComparer.Ordinal))
-        {
-            return;
-        }
-
-        var build = lab.HasState ? lab.State.BuildKind : "production";
-        var profile = lab.HasState ? lab.State.Profile : null;
-        _adapter.Log(needed.Count > 0 ? $"壊し方（{string.Join(", ", needed)}）に合わせて環境を作り直します" : "通常の環境に作り直します");
-        await lab.UpAsync(new UpOptions(build, needed.ToHashSet(StringComparer.Ordinal), profile, false, false), cancellationToken).ConfigureAwait(false);
-    }
-
-    public void Attach(ConformanceContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        context.Add(_adapter.Lab);
-    }
 }

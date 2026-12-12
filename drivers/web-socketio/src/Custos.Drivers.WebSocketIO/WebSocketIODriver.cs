@@ -92,7 +92,9 @@ public sealed class WebSocketIODriver : IDriver
                 "deploy/client.Dockerfile",
                 "drivers/web-socketio/testapi",
                 [settings.ProtocolPath],
-                ["/__verify/"]),
+                ["/__verify/"],
+                ["polling", "websocket", "upgrade"],
+                ["GET /__verify/capabilities", "POST /__verify/settle", "POST /__verify/clock", "POST /__verify/seed", "POST /__verify/reset", "GET /__verify/faults"]),
             new DriverAgentHints("Socket.IO のクライアントは require('socket.io-client') で使えます（{ path: '/socket.io', addTrailingSlash: false }）。", "socket.id"));
     }
 
@@ -470,12 +472,29 @@ public sealed class WebSocketIODriver : IDriver
     }
 
     /// <inheritdoc />
-    public async Task<ControlFact> SeedAsync(string seed, CancellationToken cancellationToken)
+    public async Task<ControlFact> SeedAsync(string? seed, int sample, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(seed);
         Require(DriverCapabilities.ControlSeed);
-        var response = await _context.Management.RequestAsync(ManagementPort.Control, "POST", "/__verify/seed", new JsonObject { ["seed"] = seed }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-        return Control(ControlAction.Seed, response.Status == 200, $"乱数の種：{seed}（{response.Status}）", response.Seq, response.Body?.DeepClone());
+        var body = new JsonObject { ["seed"] = seed };
+        if (sample > 0)
+        {
+            body["sample"] = sample;
+        }
+
+        var response = await _context.Management.RequestAsync(ManagementPort.Control, "POST", "/__verify/seed", body, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+        return Control(ControlAction.Seed, response.Status == 200, $"乱数の種：{seed ?? "（本物の乱数に戻す）"}（{response.Status}）", response.Seq, response.Body?.DeepClone());
+    }
+
+    /// <inheritdoc />
+    public async Task<DriverPartReport> InAppPartAsync(CancellationToken cancellationToken)
+    {
+        if (!_context.Settings.TestApi)
+        {
+            return new DriverPartReport(false, 0, null, null, null);
+        }
+
+        var response = await _context.Management.RequestAsync(ManagementPort.Control, "GET", "/__verify/capabilities", null, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        return new DriverPartReport(true, response.Status, response.Body?["protocol_version"]?.ToString(), response.Body?.DeepClone(), response.Seq);
     }
 
     /// <inheritdoc />

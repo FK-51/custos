@@ -29,7 +29,6 @@ public sealed class ScenarioRunner
     /// <summary>利用者が接続したときの、最後の事実の通し番号（whose_turn の起点。wait では進めない）。</summary>
     private readonly Dictionary<string, long> _connectedAt = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _userVia = new(StringComparer.Ordinal);
-    private static string? _userAgent;
 
     /// <summary>
     /// スクリプトクライアントの既定のトランスポート。ポーリングから始めて WebSocket に切り替える（ブラウザの既定と同じ）。
@@ -58,32 +57,8 @@ public sealed class ScenarioRunner
     /// </summary>
     public async Task<JsonObject> BrowserLikeHeadersAsync(CancellationToken cancellationToken)
     {
-        if (_userAgent == null)
-        {
-            var cache = Path.Combine(_platform.Workspace.ComposeDir, _platform.Config.Environment.Project, "user-agent.txt");
-            if (File.Exists(cache))
-            {
-                _userAgent = File.ReadAllText(cache).Trim();
-            }
-            else
-            {
-                var browser = await _platform.Foundation.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
-                var info = await browser.CallObjectAsync("browser.info", [], TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-                _userAgent = info["user_agent"]?.GetValue<string>() ?? "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
-                Directory.CreateDirectory(Path.GetDirectoryName(cache) ?? _platform.Workspace.ComposeDir);
-                File.WriteAllText(cache, _userAgent);
-            }
-        }
-
-        var origin = PublicUrl.GetLeftPart(UriPartial.Authority);
-        return new JsonObject
-        {
-            ["User-Agent"] = _userAgent,
-            ["Origin"] = origin,
-            ["Accept-Language"] = "ja,en-US;q=0.9,en;q=0.8",
-            ["Pragma"] = "no-cache",
-            ["Cache-Control"] = "no-cache",
-        };
+        var headers = await _platform.Foundation.BrowserLikeHeadersAsync(cancellationToken).ConfigureAwait(false);
+        return new JsonObject(headers.Select(p => new KeyValuePair<string, JsonNode?>(p.Key, JsonValue.Create(p.Value))));
     }
 
     /// <summary>シナリオを実行する。</summary>

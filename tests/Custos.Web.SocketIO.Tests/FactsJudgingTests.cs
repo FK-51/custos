@@ -240,6 +240,25 @@ public sealed class FactsJudgingTests
 
         public bool HasSession => true;
 
+        public string BuildKind => "test";
+
+        public Custos.Core.Conformance.IFoundationConformance Conformance => throw new InvalidOperationException("適合テストはない");
+
+        public Uri? DirectUrl => null;
+
+        public Task<JsonObject> DbHashAsync(CancellationToken cancellationToken) => throw new InvalidOperationException("DB はない");
+
+        public Task<IsolatedResult> WriteAppOutputAsync(string line, bool toStandardError, CancellationToken cancellationToken) => throw new InvalidOperationException("アプリはない");
+
+        public Task KillAppAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public IReadOnlyList<ManagementCall> ManagementCalls(long sinceSeq) => [];
+
+        public Task<string> DbCopyAsync(string apply, CancellationToken cancellationToken) => throw new InvalidOperationException("DB はない");
+
+        public Task<IReadOnlyDictionary<string, string>> BrowserLikeHeadersAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>(StringComparer.Ordinal) { ["User-Agent"] = "Mozilla/5.0" });
+
         public DateTimeOffset SessionStartedAt => DateTimeOffset.UnixEpoch;
 
         public Task<Custos.Core.Onboarding.DbSchema> ReadSchemaAsync(CancellationToken cancellationToken) => throw new InvalidOperationException("DB はない");

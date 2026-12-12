@@ -14,14 +14,85 @@ namespace Custos.Web;
 public sealed class WebFoundation : IFoundation
 {
     private readonly Lab.Lab _lab;
+    private string? _userAgent;
 
     /// <summary>作る。</summary>
-    public WebFoundation(Lab.Lab lab)
+    public WebFoundation(Lab.Lab lab, Action<string>? log = null)
     {
         ArgumentNullException.ThrowIfNull(lab);
         _lab = lab;
         Sandbox = new Agents.WebAgentSandbox(lab);
         Performance = new Performance.WebPerformanceHost(lab);
+        Conformance = new Conformance.WebFoundationConformance(lab, log ?? (_ => { }));
+    }
+
+    /// <inheritdoc />
+    public Core.Conformance.IFoundationConformance Conformance { get; }
+
+    /// <inheritdoc />
+    public string BuildKind => _lab.State.BuildKind;
+
+    /// <inheritdoc />
+    public Uri? DirectUrl => new($"http://app:{_lab.Config.Environment.App.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+
+    /// <inheritdoc />
+    public Task<JsonObject> DbHashAsync(CancellationToken cancellationToken) => _lab.DbHashAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<IsolatedResult> WriteAppOutputAsync(string line, bool toStandardError, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        var quoted = "'" + line.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+        var result = await _lab.Docker.RunAsync(["exec", Containers.App(_lab.Project), "sh", "-c", $"echo {quoted} > /proc/1/fd/{(toStandardError ? 2 : 1)}"], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+        return new IsolatedResult(result.Succeeded, result.StandardOutput, result.StandardError);
+    }
+
+    /// <inheritdoc />
+    public async Task KillAppAsync(CancellationToken cancellationToken) =>
+        await _lab.Docker.RunAsync(["kill", "--signal", "KILL", Containers.App(_lab.Project)], TimeSpan.FromSeconds(30), cancellationToken: cancellationToken).ConfigureAwait(false);
+
+    /// <inheritdoc />
+    public IReadOnlyList<ManagementCall> ManagementCalls(long sinceSeq)
+    {
+        var list = new List<ManagementCall>();
+        foreach (var record in Drivers.ControlLog.Read(Path.Combine(_lab.State.RecordsDir, "control.jsonl"), sinceSeq))
+        {
+            var data = record.Data;
+            list.Add(new ManagementCall(record.Seq, data["port"]?.ToString() ?? string.Empty, data["method"]?.ToString() ?? string.Empty, data["path"]?.ToString() ?? string.Empty, data["status"]?.GetValue<int>() ?? 0));
+        }
+
+        return list;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<string, string>> BrowserLikeHeadersAsync(CancellationToken cancellationToken)
+    {
+        if (_userAgent == null)
+        {
+            var cache = Path.Combine(_lab.Workspace.ComposeDir, _lab.Config.Environment.Project, "user-agent.txt");
+            if (File.Exists(cache))
+            {
+                _userAgent = (await File.ReadAllTextAsync(cache, cancellationToken).ConfigureAwait(false)).Trim();
+            }
+            else
+            {
+                var browser = await _lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false);
+                var info = await browser.CallObjectAsync("browser.info", [], TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+                _userAgent = info["user_agent"]?.GetValue<string>() ?? "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
+                Directory.CreateDirectory(Path.GetDirectoryName(cache) ?? _lab.Workspace.ComposeDir);
+                await File.WriteAllTextAsync(cache, _userAgent, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        var origin = _lab.PublicUrl.GetLeftPart(UriPartial.Authority);
+        return new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["User-Agent"] = _userAgent,
+            ["Origin"] = origin,
+            ["Accept-Language"] = "ja,en-US;q=0.9,en;q=0.8",
+            ["Pragma"] = "no-cache",
+            ["Cache-Control"] = "no-cache",
+        };
     }
 
     /// <inheritdoc />
@@ -109,6 +180,16 @@ public sealed class WebFoundation : IFoundation
         var name = "judge-" + Guid.NewGuid().ToString("N")[..12];
         var ops = await _lab.OpsAsync(cancellationToken).ConfigureAwait(false);
         await ops.CallAsync("db.backup", new JsonObject { ["db"] = _lab.DbPathInOps, ["out"] = $"/snapshots/tmp/{name}.db" }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+        return Path.Combine(_lab.Workspace.SnapshotsDir, "tmp", name + ".db");
+    }
+
+    /// <inheritdoc />
+    public async Task<string> DbCopyAsync(string apply, CancellationToken cancellationToken)
+    {
+        var name = "d1-" + Guid.NewGuid().ToString("N")[..10];
+        var ops = await _lab.OpsAsync(cancellationToken).ConfigureAwait(false);
+        await ops.CallAsync("db.backup", new JsonObject { ["db"] = _lab.DbPathInOps, ["out"] = $"/snapshots/tmp/{name}.db" }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
+        await ops.CallAsync("db.exec_copy", new JsonObject { ["db"] = $"/snapshots/tmp/{name}.db", ["sql"] = apply }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
         return Path.Combine(_lab.Workspace.SnapshotsDir, "tmp", name + ".db");
     }
 

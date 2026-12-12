@@ -2,13 +2,12 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Custos.Core.Conformance;
+using Custos.Core.Drivers;
+using Custos.Core.Foundations;
 using Custos.Core.Util;
 using Custos.Web.Lab;
-using Custos.Verification.Scenarios;
-using Custos.Web.SocketIO.Adapter;
-using Custos.Verification;
 
-namespace Custos.Web.SocketIO.Conformance;
+namespace Custos.Web.Conformance;
 
 /// <summary>
 /// E-1：利用者側のネットワークから、DB、テスト用API、結果の保存先、判定器に届かないこと。
@@ -313,32 +312,34 @@ public sealed class E4NoMarkers : WebItem
     {
         ArgumentNullException.ThrowIfNull(context);
         var lab = LabOf(context);
-        var startSeq = lab.Records.Activity().LastSeq;
+        var platform = PlatformOf(context);
+        var startSeq = platform.Foundation.TrafficSeq();
 
-        // 調べるための通信を作る：ブラウザで画面を開き、スクリプトクライアントでも接続する
+        // 調べるための通信を作る：ブラウザで画面を開き、ドライバでも利用者として接続する
         var browser = await AgentAsync(context, "browser", cancellationToken).ConfigureAwait(false);
         await browser.CallAsync("page.open", new JsonObject { ["page"] = "e4", ["url"] = lab.PublicUrl.ToString() }, TimeSpan.FromMinutes(1), cancellationToken).ConfigureAwait(false);
         await Task.Delay(1500, cancellationToken).ConfigureAwait(false);
         await browser.CallAsync("page.close", new JsonObject { ["page"] = "e4" }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-        var client = await lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-        var runner = new ScenarioRunner(lab.Platform(), context.Run, _ => { });
-        var headers = await runner.BrowserLikeHeadersAsync(cancellationToken).ConfigureAwait(false);
-        var user = "e4-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(3));
+        var headers = await platform.Foundation.BrowserLikeHeadersAsync(cancellationToken).ConfigureAwait(false);
+        var user = new DriverUser("e4-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(3)));
+        var driver = platform.Driver;
         try
         {
-            await client.CallAsync("user.connect", new JsonObject { ["user"] = user, ["url"] = lab.PublicUrl.ToString(), ["transport"] = "upgrade", ["headers"] = headers, ["timeout_ms"] = 10000 }, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-            await client.CallAsync("user.disconnect", new JsonObject { ["user"] = user }, TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            // 接続の方式は、ドライバが宣言した最後のもの（web-socketio なら切り替え。ブラウザの既定と同じ）
+            var transports = driver.Declaration.Deployment.Transports;
+            await driver.OpenAsync(user, new OpenOptions(Transport: transports is { Count: > 0 } ? transports[^1] : null, Headers: headers, Timeout: TimeSpan.FromSeconds(10)), cancellationToken).ConfigureAwait(false);
+            await driver.CloseAsync(user, false, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (e is CustosException or TimeoutException)
         {
             // アプリにつながらなくても、届いたリクエストのヘッダーは調べられる
         }
 
-        await lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
-        var requests = lab.Records.Http(startSeq).Where(e => e.Blocked != true).ToList();
+        await lab.SettleIdleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+        var requests = platform.Foundation.HttpExchanges(startSeq, null).Where(e => !e.Blocked).ToList();
         var problems = new List<string>();
         var report = new JsonObject { ["requests"] = requests.Count };
-        var added = requests.Where(r => r.ForwardedRequestHeaders != null && r.ForwardedRequestHeaders != r.RequestHeaders).ToList();
+        var added = requests.Where(r => r.ForwardedHeaders != null && r.ForwardedHeaders != r.RequestHeaders).ToList();
         if (added.Count > 0)
         {
             problems.Add($"プロキシが要求のヘッダーを変えています（{added.Count} 件。例：{Diff(added[0])}）");
@@ -348,7 +349,7 @@ public sealed class E4NoMarkers : WebItem
         var hosts = new HashSet<string>(StringComparer.Ordinal);
         foreach (var request in requests)
         {
-            var parsed = Custos.Web.Wire.HttpMessageReader.Parse(System.Text.Encoding.Latin1.GetBytes("GET / HTTP/1.1\r\n" + (request.ForwardedRequestHeaders ?? request.RequestHeaders ?? string.Empty)), false);
+            var parsed = Custos.Web.Wire.HttpMessageReader.Parse(System.Text.Encoding.Latin1.GetBytes("GET / HTTP/1.1\r\n" + (request.ForwardedHeaders ?? request.RequestHeaders ?? string.Empty)), false);
             var ua = parsed.Header("User-Agent") ?? "(なし)";
             userAgents.Add(ua);
             hosts.Add(parsed.Header("Host") ?? "(なし)");
@@ -433,10 +434,10 @@ public sealed class E4NoMarkers : WebItem
             : Fail(string.Join("／", problems.Distinct(StringComparer.Ordinal).Take(6)), [new Evidence("検査の結果", Rel(context, path))]);
     }
 
-    private static string Diff(Custos.Drivers.WebSocketIO.Wire.RecordEntry entry)
+    private static string Diff(HttpExchange entry)
     {
         var received = (entry.RequestHeaders ?? string.Empty).Split("\r\n");
-        var forwarded = (entry.ForwardedRequestHeaders ?? string.Empty).Split("\r\n");
+        var forwarded = (entry.ForwardedHeaders ?? string.Empty).Split("\r\n");
         return string.Join(", ", forwarded.Except(received, StringComparer.Ordinal).Where(l => l.Length > 0));
     }
 }
@@ -447,24 +448,32 @@ public sealed class E5TestApiAbsent : WebItem
     /// <inheritdoc />
     public override ConformanceItemInfo Info { get; } = new("E-5", ConformanceCategory.E, ItemKind.Required, "Web", "本番用ビルドで /__verify/* が存在しないパスと同じ応答（テスト用APIが応答しない）", "第17.3節 E、第14.9節");
 
-    private static readonly (string Method, string Path)[] VerifyPaths =
-    [
-        ("GET", "/__verify/capabilities"), ("POST", "/__verify/settle"), ("POST", "/__verify/clock"),
-        ("POST", "/__verify/seed"), ("POST", "/__verify/reset"), ("GET", "/__verify/faults"),
-    ];
 
     /// <inheritdoc />
     public override async Task<ItemResult> RunAsync(ConformanceContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         var lab = LabOf(context);
+        var platform = PlatformOf(context);
+
+        // アプリの中の部品（ドライバの宣言の InAppEndpoints。web-socketio ならテスト用API の /__verify/*）
+        var verifyPaths = (platform.Driver.Declaration.Deployment.InAppEndpoints ?? [])
+            .Select(e => e.Split(' ', 2))
+            .Where(p => p.Length == 2)
+            .Select(p => (Method: p[0], Path: p[1]))
+            .ToList();
+        if (verifyPaths.Count == 0)
+        {
+            return Skip("ドライバにアプリの中の部品がない（InAppEndpoints の宣言がない）");
+        }
+
         var ops = await lab.OpsAsync(cancellationToken).ConfigureAwait(false);
         var app = context.Config.Environment.App;
         var problems = new List<string>();
         var report = new JsonObject();
         foreach (var port in new[] { app.Port, app.ServerPort }.Distinct())
         {
-            foreach (var (method, path) in VerifyPaths)
+            foreach (var (method, path) in verifyPaths)
             {
                 var random = "/" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6)) + "/" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
                 var verify = await RequestAsync(ops, method, port, path, cancellationToken).ConfigureAwait(false);
@@ -490,10 +499,11 @@ public sealed class E5TestApiAbsent : WebItem
 
         // 利用者側からは、プロキシが /__verify/ を遮断する（アプリへ転送しない）
         var client = await lab.ClientAsync(1, cancellationToken).ConfigureAwait(false);
-        var startSeq = lab.Records.Activity().LastSeq;
-        var blocked = await client.CallObjectAsync("probe.http", new JsonObject { ["url"] = new Uri(lab.PublicUrl, "/__verify/capabilities").ToString() }, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
+        var startSeq = platform.Foundation.TrafficSeq();
+        var probePath = verifyPaths[0].Path;
+        var blocked = await client.CallObjectAsync("probe.http", new JsonObject { ["url"] = new Uri(lab.PublicUrl, probePath).ToString() }, TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
         await Task.Delay(300, cancellationToken).ConfigureAwait(false);
-        var blockedRecord = lab.Records.Http(startSeq).Any(e => e.Target == "/__verify/capabilities" && e.Blocked == true);
+        var blockedRecord = platform.Foundation.HttpExchanges(startSeq, null).Any(e => e.Target == probePath && e.Blocked);
         report["proxy_block"] = new JsonObject { ["status"] = blocked["status"]?.DeepClone(), ["recorded_as_blocked"] = blockedRecord };
         if (blocked["status"]?.GetValue<int>() != 404 || !blockedRecord)
         {
@@ -502,7 +512,7 @@ public sealed class E5TestApiAbsent : WebItem
 
         var path2 = Write(context, "e5-test-api", report);
         return problems.Count == 0
-            ? Pass($"アプリの {string.Join("、", new[] { app.Port, app.ServerPort }.Distinct())} 番で、/__verify/* の {VerifyPaths.Length} 通りの応答が、存在しないパスと同じでした（テスト用APIのポートは{(tcp["connected"]?.GetValue<bool>() == true ? "開いている（テスト用ビルド）" : "閉じている")}）", [new Evidence("比較", Rel(context, path2))])
+            ? Pass($"アプリの {string.Join("、", new[] { app.Port, app.ServerPort }.Distinct())} 番で、/__verify/* の {verifyPaths.Count} 通りの応答が、存在しないパスと同じでした（テスト用APIのポートは{(tcp["connected"]?.GetValue<bool>() == true ? "開いている（テスト用ビルド）" : "閉じている")}）", [new Evidence("比較", Rel(context, path2))])
             : Fail(string.Join("／", problems.Take(5)), [new Evidence("比較", Rel(context, path2))]);
     }
 
