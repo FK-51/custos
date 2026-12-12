@@ -114,6 +114,9 @@ public interface IFoundation
     /// <summary>AI の役を動かす、隔離された場所（サンドボックス）。</summary>
     IAgentSandbox Sandbox { get; }
 
+    /// <summary>性能の計測で使う、基盤の観測と操作。</summary>
+    IPerformanceHost Performance { get; }
+
     /// <summary>アプリの実行環境（コンテナ）の中でコマンドを動かす（手のログの再生）。stdin を渡す。</summary>
     Task<IsolatedResult> ExecInAppAsync(IReadOnlyList<string> command, string? stdin, TimeSpan timeout, CancellationToken cancellationToken);
 
@@ -123,6 +126,43 @@ public interface IFoundation
     /// </summary>
     Task<IsolatedResult> RunIsolatedAsync(string image, IReadOnlyDictionary<string, string> readOnlyMounts, string entrypoint, IReadOnlyList<string> args, string? stdin, TimeSpan timeout, CancellationToken cancellationToken);
 }
+
+/// <summary>
+/// 性能の計測で使う、基盤の観測と操作（設計書 第23章）。Web 群では、コンテナの cgroup、/proc、tc、docker update。
+/// 計測の妥当性の判断（基準ワークロードのずれ、スワップ、CPU の横取り）と統計は、共通コアが行う。
+/// </summary>
+public interface IPerformanceHost
+{
+    /// <summary>いまの資源のプロファイルの名前（なければ null）。</summary>
+    string? Profile { get; }
+
+    /// <summary>基準ワークロード（決まった小さな計算）の所要時間（ミリ秒）。動かなければ 0。</summary>
+    Task<double> ReferenceWorkloadMsAsync(CancellationToken cancellationToken);
+
+    /// <summary>アプリが使っているメモリ（MB）。読めなければ 0。</summary>
+    Task<double> AppMemoryMbAsync(CancellationToken cancellationToken);
+
+    /// <summary>ホストの CPU の時間の累計と、そのうち横取りされた分（読めなければ 0, 0）。</summary>
+    Task<(long Total, long Steal)> CpuStatAsync(CancellationToken cancellationToken);
+
+    /// <summary>ホストのスワップの出し入れの累計（ページ数）。</summary>
+    Task<long> SwapActivityAsync(CancellationToken cancellationToken);
+
+    /// <summary>アプリから見える資源の制限（cgroup の cpuset、memory.max、cpu.max を | で区切ったもの）と、ネットワークの条件（tc qdisc の出力）。</summary>
+    Task<ProfileReadings> ReadProfileAsync(CancellationToken cancellationToken);
+
+    /// <summary>負荷を出す側の CPU の割り当て（cpuset。なければ空）。</summary>
+    Task<string> LoadCpusetAsync(CancellationToken cancellationToken);
+
+    /// <summary>負荷を出す側の CPU の割り当てを変える。</summary>
+    Task SetLoadCpusetAsync(string cpuset, CancellationToken cancellationToken);
+
+    /// <summary>ホストの CPU の数。</summary>
+    Task<int> HostCpuCountAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>資源の制限の読み取り（<see cref="IPerformanceHost.ReadProfileAsync"/>）。</summary>
+public sealed record ProfileReadings(string Cgroup, string Tc);
 
 /// <summary>検証環境の起動の指定。Build はビルドの種類（test：テスト用ビルド）、AppSource はアプリの複製の場所（null なら対象アプリのリポジトリ）。</summary>
 public sealed record FoundationUp(string Build, bool Egress, string? AppSource = null);

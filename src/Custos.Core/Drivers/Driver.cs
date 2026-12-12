@@ -95,6 +95,12 @@ public interface IDriver : IAsyncDisposable
 
     /// <summary>アプリの中の異常をすべて無効にし、残している異常を忘れる（control.faults）。宣言していなければ例外。</summary>
     Task<ControlFact> ClearFaultsAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// 負荷を出す（ops.load）：LLM を使わないボットの対局を、同時に Concurrency 局ずつ、合わせて Games 局。性能の計測（設計書 第13章、第23章）に使う。
+    /// 宣言していなければ例外。
+    /// </summary>
+    Task<DriverLoadResult> RunLoadAsync(DriverLoad request, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -193,6 +199,18 @@ public sealed record DriverDeployment(
 /// ConnectionId はアプリが接続に付ける識別子の呼び名（レポートの users に書かせる値。Socket.IO なら socket.id）。
 /// </summary>
 public sealed record DriverAgentHints(string ClientUsage, string ConnectionId);
+
+/// <summary>
+/// 負荷の指定（<see cref="IDriver.RunLoadAsync"/>）。Transport は接続の方式（null ならドライバの既定）、Headers は利用者の接続に付けるヘッダー、
+/// BotProtocol は相手役の約束（rules/bot-protocol.yaml）、Setup は1対局の準備の入力（scenarios/perf/setup.yaml の emit の引数）。
+/// </summary>
+public sealed record DriverLoad(int Games, int Concurrency, int Seed, string? Transport, IReadOnlyDictionary<string, string>? Headers, JsonObject BotProtocol, JsonArray Setup, TimeSpan GameTimeout);
+
+/// <summary>
+/// 負荷の結果。LatencyMs は手を送ってから応答が届くまでの時間、SendLagMs は送る予定の時刻からの遅れ（負荷を出す側が追いついているか）、
+/// WallMs は全体の時間（分からなければ null）、CpuMs は負荷を出した側の CPU の時間。
+/// </summary>
+public sealed record DriverLoadResult(int Completed, int Moves, double ErrorRate, IReadOnlyList<double> LatencyMs, IReadOnlyList<double> SendLagMs, long? WallMs, double CpuMs);
 
 /// <summary>通信の動き（<see cref="IDriver.Activity"/>）。動きがまだなければ LastActivity は <see cref="DateTimeOffset.MinValue"/>。</summary>
 public sealed record DriverActivity(DateTimeOffset LastActivity, int OpenRequests);

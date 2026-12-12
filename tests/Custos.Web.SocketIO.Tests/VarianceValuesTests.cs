@@ -1,5 +1,5 @@
 using Custos.Statistics.Performance;
-using Custos.Web.SocketIO.Performance;
+using Custos.Verification.Performance;
 
 namespace Custos.Web.SocketIO.Tests;
 

@@ -268,7 +268,7 @@ public sealed class F1ProfileApplied : WebItem
             return Skip("リソースプロファイルを使っていない（性能を検証しない）");
         }
 
-        var check = await Performance.PerfRunner.CheckProfileAsync(lab, cancellationToken).ConfigureAwait(false);
+        var check = await Custos.Verification.Performance.PerfRunner.CheckProfileAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
         var path = Write(context, "f1-profile", check);
         return check["ok"]?.GetValue<bool>() == true
             ? Pass($"プロファイル {lab.State.Profile} の制限がコンテナから見えます（{check["summary"]}）", [new Evidence("確認", Rel(context, path))])
@@ -292,7 +292,7 @@ public sealed class F2LoadHeadroom : WebItem
             return Skip("リソースプロファイルを使っていない（性能を検証しない）");
         }
 
-        var result = await Performance.PerfRunner.HeadroomAsync(lab, context.Run, cancellationToken).ConfigureAwait(false);
+        var result = await Custos.Verification.Performance.PerfRunner.HeadroomAsync(lab.Platform(), context.Run, cancellationToken).ConfigureAwait(false);
         var path = Write(context, "f2-headroom", result);
         return result["ok"]?.GetValue<bool>() == true
             ? Pass(result["summary"]?.GetValue<string>() ?? "余裕あり", [new Evidence("計測", Rel(context, path))])
@@ -316,7 +316,7 @@ public sealed class F3CompareCanaries : WebItem
             return Skip("リソースプロファイルを使っていない（性能を検証しない）");
         }
 
-        var result = await Performance.PerfRunner.NegativePositiveAsync(lab, context.Run, cancellationToken).ConfigureAwait(false);
+        var result = await Custos.Verification.Performance.PerfRunner.NegativePositiveAsync(lab.Platform(), context.Run, cancellationToken).ConfigureAwait(false);
         var path = Write(context, "f3-compare", result);
         return result["ok"]?.GetValue<bool>() == true
             ? Pass(result["summary"]?.GetValue<string>() ?? "合格", [new Evidence("比較", Rel(context, path))])
@@ -340,7 +340,7 @@ public sealed class F4Variance : WebItem
             return Skip("リソースプロファイルを使っていない（性能を検証しない）");
         }
 
-        var result = await Performance.PerfRunner.VarianceAsync(lab, context.Run, cancellationToken).ConfigureAwait(false);
+        var result = await Custos.Verification.Performance.PerfRunner.VarianceAsync(lab.Platform(), context.Run, cancellationToken).ConfigureAwait(false);
         var path = Write(context, "f4-variance", result);
         return result["ok"]?.GetValue<bool>() == true
             ? Pass(result["summary"]?.GetValue<string>() ?? "合格", [new Evidence("計測", Rel(context, path))])

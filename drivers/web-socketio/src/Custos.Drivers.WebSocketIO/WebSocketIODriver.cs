@@ -515,6 +515,40 @@ public sealed class WebSocketIODriver : IDriver
     }
 
     /// <inheritdoc />
+    public async Task<DriverLoadResult> RunLoadAsync(DriverLoad request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        Require(DriverCapabilities.OpsLoad);
+        var parameters = new JsonObject
+        {
+            ["url"] = _context.Settings.PublicUrl.ToString(),
+            ["games"] = request.Games,
+            ["concurrency"] = request.Concurrency,
+            ["seed"] = request.Seed,
+            ["path"] = _context.Settings.ProtocolPath,
+            ["headers"] = request.Headers == null ? null : ToObject(request.Headers),
+            ["protocol"] = request.BotProtocol.DeepClone(),
+            ["setup"] = request.Setup.DeepClone(),
+            ["game_timeout_ms"] = (long)request.GameTimeout.TotalMilliseconds,
+        };
+        if (request.Transport != null)
+        {
+            parameters["transport"] = request.Transport;
+        }
+
+        var load = await _context.UserAgents.CallAsync(DriverUser.Honest, "load.run", parameters, TimeSpan.FromMinutes(20), cancellationToken).ConfigureAwait(false) as JsonObject ?? [];
+        static List<double> Numbers(JsonNode? node) => (node as JsonArray ?? []).Select(v => v?.GetValue<double>() ?? 0).ToList();
+        return new DriverLoadResult(
+            load["completed"]?.GetValue<int>() ?? 0,
+            load["moves"]?.GetValue<int>() ?? 0,
+            load["error_rate"]?.GetValue<double>() ?? 0,
+            Numbers(load["latency_ms"]),
+            Numbers(load["send_lag_ms"]),
+            load["wall_ms"]?.GetValue<long>(),
+            load["cpu_ms"]?.GetValue<double>() ?? 0);
+    }
+
+    /// <inheritdoc />
     public async Task<ControlFact> ClearFaultsAsync(CancellationToken cancellationToken)
     {
         Require(DriverCapabilities.ControlFaults);

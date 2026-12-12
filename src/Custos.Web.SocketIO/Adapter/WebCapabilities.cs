@@ -14,7 +14,7 @@ using Custos.Verification.Agents;
 using Custos.Verification.Calibration;
 using Custos.Verification.Determinism;
 using Custos.Verification.Judges;
-using Custos.Web.SocketIO.Performance;
+using Custos.Verification.Performance;
 using Custos.Verification.Probes;
 using Custos.Verification.Repro;
 using Custos.Verification.Scenarios;
@@ -215,7 +215,7 @@ internal sealed class WebPerformance : IPerformance
 
     public async Task<PerfSeries> SeriesAsync(Run run, int runs, int games, int concurrency, int seed, CancellationToken cancellationToken)
     {
-        var (valid, all, environmentProblem) = await PerfRunner.SeriesAsync(_adapter.Lab, runs, games, concurrency, seed, run, "series", cancellationToken).ConfigureAwait(false);
+        var (valid, all, environmentProblem) = await PerfRunner.SeriesAsync(_adapter, runs, games, concurrency, seed, run, "series", cancellationToken).ConfigureAwait(false);
         return new PerfSeries(
             valid.Count,
             all.Count,
@@ -228,5 +228,5 @@ internal sealed class WebPerformance : IPerformance
     }
 
     public Task<JsonObject> CapacityAsync(Run run, int maxConcurrency, CancellationToken cancellationToken) =>
-        PerfRunner.CapacityAsync(_adapter.Lab, run, maxConcurrency, cancellationToken);
+        PerfRunner.CapacityAsync(_adapter, run, maxConcurrency, cancellationToken);
 }
