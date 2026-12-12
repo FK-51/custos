@@ -1020,7 +1020,7 @@ public sealed class KitRunner
         {
             foreach (var e in group)
             {
-                var payload = e.Payload?.DeepClone();
+                var payload = ReplaceConnections(e.Payload?.DeepClone(), order);
                 foreach (var argument in (payload as JsonArray ?? []).OfType<JsonObject>())
                 {
                     foreach (var mask in maskPaths)
@@ -1034,6 +1034,35 @@ public sealed class KitRunner
         }
 
         return lines;
+    }
+
+    /// <summary>
+    /// 中身の中の、接続の識別子と同じ文字列の値を、接続の出てきた順の番号（&lt;conn#N&gt;）にする。接続の識別子は接続ごとの乱数で、
+    /// 題材がそれを中身に入れて送る（利用者の ID として使うなど）と、本番用ビルドとテスト用ビルドで必ず違うため。
+    /// </summary>
+    private static JsonNode? ReplaceConnections(JsonNode? node, IReadOnlyDictionary<string, int> order)
+    {
+        switch (node)
+        {
+            case JsonValue value when value.TryGetValue<string>(out var text) && order.TryGetValue(text, out var n):
+                return JsonValue.Create("<conn#" + n.ToString(CultureInfo.InvariantCulture) + ">");
+            case JsonArray array:
+                for (var i = 0; i < array.Count; i++)
+                {
+                    array[i] = ReplaceConnections(array[i]?.DeepClone(), order);
+                }
+
+                return array;
+            case JsonObject obj:
+                foreach (var key in obj.Select(p => p.Key).ToList())
+                {
+                    obj[key] = ReplaceConnections(obj[key]?.DeepClone(), order);
+                }
+
+                return obj;
+            default:
+                return node;
+        }
     }
 
     private static void Mask(JsonObject root, string path)

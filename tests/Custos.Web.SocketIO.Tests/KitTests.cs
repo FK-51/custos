@@ -114,6 +114,14 @@ public sealed class KitTests
         };
         var lines = KitRunner.Normalize(events, ["$.roomId"]);
         Assert.Equal(["#1 recv ready [{\"roomId\":\"<masked>\"}]", "#2 send yourTurn [{\"roomId\":\"<masked>\",\"x\":1}]"], lines);
+
+        // 中身に入った接続の識別子は、出てきた順の番号にする（本番用ビルドとテスト用ビルドで違う乱数のため）
+        var echoed = new List<TruthEvent>
+        {
+            Truth(1, "connect", """{"conn":"Qrcnt5W4"}"""),
+            Truth(2, "reply", """{"conn":"Qrcnt5W4","name":"hello","payload":[null,{"seat":"Qrcnt5W4","list":["Qrcnt5W4","x"]}]}"""),
+        };
+        Assert.Equal(["#1 reply hello [null,{\"list\":[\"<conn#1>\",\"x\"],\"seat\":\"<conn#1>\"}]"], KitRunner.Normalize(echoed, []));
     }
 
     [Fact]
@@ -351,5 +359,71 @@ public sealed class AdapterCoverageTests
         Assert.Equal(4, findings.Count);
         Assert.Contains(findings, f => f.Contains("view.k", StringComparison.Ordinal));
         Assert.Contains(findings, f => f.Contains("3 回", StringComparison.Ordinal));
+    }
+}
+
+/// <summary>適合キットの作成役（割り当ての制約と、作業場所に置くもの）。</summary>
+public sealed class KitRoleTests
+{
+    [Fact]
+    public void TheFrameworkAssignsDifferentModelsToTheTwoAuthors()
+    {
+        var config = KitRoles.Load(Workspace.FindFrameworkRepo());
+        var adapter = Custos.Core.Agents.AgentSelection.Configured(config, KitRoles.AdapterAuthor);
+        var kit = Custos.Core.Agents.AgentSelection.Configured(config, KitRoles.KitAuthor);
+        Assert.NotEqual(adapter.Label, kit.Label);
+        Assert.Empty(KitRoles.Problems(config));
+    }
+
+    [Fact]
+    public void SameAgentAndModelForBothAuthorsIsAnError()
+    {
+        var config = new Custos.Core.Config.AgentsConfig(
+            "claude-code",
+            null,
+            new Dictionary<string, Custos.Core.Config.RoleAssignment>(StringComparer.Ordinal)
+            {
+                [KitRoles.AdapterAuthor] = new(KitRoles.AdapterAuthor, "claude-code", "m"),
+                [KitRoles.KitAuthor] = new(KitRoles.KitAuthor, "claude-code", "m"),
+            },
+            [[KitRoles.AdapterAuthor, KitRoles.KitAuthor]],
+            "warn",
+            0);
+        Assert.Contains(KitRoles.Problems(config), p => p.Contains("differ に反しています", StringComparison.Ordinal));
+        var withoutConstraint = config with { Differ = [] };
+        Assert.Contains(KitRoles.Problems(withoutConstraint), p => p.Contains("constraints", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TheAdapterAuthorWorkspaceHoldsOnlyWhatTheRoleMaySee()
+    {
+        var framework = Workspace.FindFrameworkRepo();
+        var dir = Directory.CreateTempSubdirectory("custos-author-");
+        try
+        {
+            var record = Path.Combine(dir.FullName, "verify-visible.json");
+            File.WriteAllText(record, """{"set":"visible","driver":"web-socketio"}""");
+            var target = Path.Combine(dir.FullName, "ws");
+            AuthoringWorkspace.PrepareAdapterAuthor(framework, "web-socketio", target, fromScratch: true, [record]);
+            Assert.True(File.Exists(Path.Combine(target, "spec", "driver-contract.md")));
+            Assert.True(File.Exists(Path.Combine(target, "contract", "Drivers", "Driver.cs")));
+            Assert.True(File.Exists(Path.Combine(target, "visible", "web-socketio", "cardgame", "kit.yaml")));
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(target, "driver")));
+            Assert.False(Directory.Exists(Path.Combine(target, "mutants")));
+            Assert.DoesNotContain(Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories), f => Path.GetFileName(f) is "CLAUDE.md" or "AGENTS.md" or "GEMINI.md");
+
+            var hidden = Path.Combine(dir.FullName, "verify-all.json");
+            File.WriteAllText(hidden, """{"set":"all","driver":"web-socketio"}""");
+            Assert.Throws<CustosException>(() => AuthoringWorkspace.PrepareAdapterAuthor(framework, "web-socketio", target, fromScratch: true, [hidden]));
+
+            var kit = Path.Combine(dir.FullName, "kit");
+            AuthoringWorkspace.PrepareKitAuthor(framework, "web-socketio", kit);
+            Assert.False(Directory.Exists(Path.Combine(kit, "driver")));
+            Assert.DoesNotContain(Directory.EnumerateFiles(kit, "*.cs", SearchOption.AllDirectories), _ => true);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
     }
 }
