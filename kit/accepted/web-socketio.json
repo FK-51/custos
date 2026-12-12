@@ -1,0 +1,20 @@
+{
+  "driver": "web-socketio",
+  "driver_version": "7cb358fd63c25e41",
+  "kit_version": "20ba1af18c1961ab",
+  "verify_record": "verify-20261212-132847-a167b5e8.json",
+  "verify_result_hash": "a167b5e8650e90736bfa6232d8276ab8478b54bea21c8fbbc092ca078a9abf4b",
+  "framework_commit": "e931218275a206b8fd3ca208c90d2562985e0f04",
+  "subjects": [
+    {
+      "name": "cardgame",
+      "version": "3a667d26483238ef"
+    },
+    {
+      "name": "hidden",
+      "version": "eaf4e667a77fdefa"
+    }
+  ],
+  "trials": 100,
+  "accepted_at": "2026-12-12T13:28:47.9945490+00:00"
+}
