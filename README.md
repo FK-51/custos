@@ -14,6 +14,7 @@ AI エージェントが書いたアプリを、AI エージェントに検証�
 | [docs/design.md](docs/design.md) | 設計書。考え方と決まりごと。ほかの文書と食い違うときは、これが優先します |
 | [docs/architecture.md](docs/architecture.md) | 実装の構成。部品の分け方と約束事 |
 | [docs/agents/developer.md](docs/agents/developer.md) | アプリのコードを書く AI 向けの指示書 |
+| [docs/agents/adapter.md](docs/agents/adapter.md) | アダプタのアプリ側（テスト用API とテスト用ビルド）を書く AI 向けの指示書。実装の仕方と確かめ方 |
 | [docs/stage0-instructions.md](docs/stage0-instructions.md) | 開発の始めに、フレームワークを作る AI に渡した段階0の作業指示書（記録として残すもの）。コードのコメントの「段階0の指示書」はこれを指します |
 
 ## 置き場所
@@ -184,9 +185,14 @@ custos calibrate --agent claude-code                   # --agent を付けると
 custos instructions init                                   # CUSTOS_APP_REPO のリポジトリに書く
 custos instructions init --repo ~/work/my-app              # リポジトリを指定する
 custos instructions init --files CLAUDE.md,AGENTS.md,GEMINI.md
+custos instructions init --with adapter                    # アダプタ（テスト用API）の実装方法と確かめ方の節も足す
+custos instructions init --files .claude/CLAUDE.md         # Claude Code のもう1つの置き場所
 ```
 
-- `--files` を省くと、`CLAUDE.md`（なければ作る）と、既にある `AGENTS.md`・`GEMINI.md` に書きます。書けるのはこの3つだけです。
+- 節の中身は、テンプレート（`templates/agents/developer.md`、`templates/agents/adapter.md`）から作ります。指示書の場所（`{{developer_guide}}`、`{{adapter_guide}}`）を埋めます。
+- `--with adapter` の節は、テスト用API の契約の要点と、確かめる順（アプリのテスト → `custos testapi check` → 適合テスト → `custos dashboard`）です。一度書けば、`--with` を省いてもう一度実行しても残ります。
+
+- `--files` を省くと、`CLAUDE.md`（なければ作る。直下になく `.claude/CLAUDE.md` だけがあれば、そちら）と、既にある `AGENTS.md`・`GEMINI.md` に書きます。書けるのはこの4つだけです。
 - 書く節はこの形です。
 
   ```markdown

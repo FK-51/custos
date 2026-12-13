@@ -72,6 +72,10 @@ cd ~/work
 ./bin/custos template init <dir>        # 2つ目のアプリのひな形
 ./bin/custos instructions init          # 対象アプリの CLAUDE.md（と、あれば AGENTS.md・GEMINI.md）に、custos の AI 向けの指示書を参照する節を書く
 ./bin/custos reference check            # 参照モデルとの食い違い（参照モデルは参照モデル役が書く）
+
+# いつでも
+./bin/custos testapi check --url http://127.0.0.1:3999 --public-url … --prod-url …   # テスト用API の自己検査（ドライバなしで回る。docs/agents/adapter.md 第5.1節）
+./bin/custos dashboard                  # 検証の状況をブラウザで見る（http://127.0.0.1:8765/。読むだけ）
 ```
 
 ## AIエージェント（役を動かすもの）
