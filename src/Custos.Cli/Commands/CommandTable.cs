@@ -43,6 +43,7 @@ public static class CommandTable
         new("commit", "commit --type <feat|fix|refactor|test|chore> [--bug <ID>] -m <説明> [--repo <dir>] [--sign]", "種類を付けてコミットする", RegistryCommands.CommitAsync),
         new("testapi check", "testapi check --url <管理用の口> [--public-url <テスト用ビルドの公開の口>] [--prod-url <本番用ビルドの公開の口>] [--timeout-ms 15000] [--note <メモ>]", "アプリの中の部品（テスト用API /__verify/*）の自己検査（T-1〜T-6。検証環境もドライバも使わない。docs/agents/adapter.md 第5.1節）", TestApiCommands.CheckAsync),
         new("dashboard", "dashboard [--port 8765] [--host 127.0.0.1]", "検証の状況を見る画面をブラウザに出す（実行の一覧、実行中のもの、項目ごとの合否、成熟度、登録簿の件数。読むだけ）", DashboardCommands.RunAsync),
+        new("commands", "commands [--json]", "コマンドの一覧を群（段階）ごとに出す。--json は画面のボタンに使う形（使い方、引数が要るか、よく使う指定）", CommandCatalog.RunAsync),
         new("results list", "results list", "結果の一覧", LabCommands.ResultsListAsync),
         new("results verify", "results verify", "結果の改ざんを検査する（連鎖とハッシュ）", LabCommands.ResultsVerifyAsync),
         new("results close", "results close --id <ID,...> --reason <理由>", "running のまま残った実行（前のプロセスが封をせずに終わったもの）に、理由を書いて封をする", LabCommands.ResultsCloseAsync),
