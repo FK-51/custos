@@ -41,6 +41,9 @@ public static class CommandTable
         new("bug update", "bug update --id <ID,...> [--severity ...] [--category ...] [--duplicate-of <ID>] [--withdraw] --reason <理由>", "登録簿の値を直す（履歴が残る）", RegistryCommands.BugUpdateAsync),
         new("bug export", "bug export", "登録簿を検証用リポジトリに書き出す", RegistryCommands.BugExportAsync),
         new("commit", "commit --type <feat|fix|refactor|test|chore> [--bug <ID>] -m <説明> [--repo <dir>] [--sign]", "種類を付けてコミットする", RegistryCommands.CommitAsync),
+        new("testapi check", "testapi check --url <管理用の口> [--public-url <テスト用ビルドの公開の口>] [--prod-url <本番用ビルドの公開の口>] [--timeout-ms 15000] [--note <メモ>]", "アプリの中の部品（テスト用API /__verify/*）の自己検査（T-1〜T-6。検証環境もドライバも使わない。docs/agents/adapter.md 第5.1節）", TestApiCommands.CheckAsync),
+        new("dashboard", "dashboard [--port 8765] [--host 127.0.0.1]", "検証の状況を見る画面をブラウザに出す（実行の一覧、実行中のもの、項目ごとの合否、成熟度、登録簿の件数。読むだけ）", DashboardCommands.RunAsync),
+        new("commands", "commands [--json]", "コマンドの一覧を群（段階）ごとに出す。--json は画面のボタンに使う形（使い方、引数が要るか、よく使う指定）", CommandCatalog.RunAsync),
         new("results list", "results list", "結果の一覧", LabCommands.ResultsListAsync),
         new("results verify", "results verify", "結果の改ざんを検査する（連鎖とハッシュ）", LabCommands.ResultsVerifyAsync),
         new("results close", "results close --id <ID,...> --reason <理由>", "running のまま残った実行（前のプロセスが封をせずに終わったもの）に、理由を書いて封をする", LabCommands.ResultsCloseAsync),
@@ -93,7 +96,7 @@ public static class CommandTable
         new("config-author spec", "config-author spec --rules <ルールの説明のファイル,...> [--agent <エージェント>]", "設定作成役：ルールの説明と観測の要約から、仕様の層（可視性、局面、不変条件）の下書きを作らせる", ConfigAuthorCommands.SpecAsync),
         new("init", "init --app <app-repo> <verify-dir> [--data-dir <dir>] [--no-ai] [--no-up] [--keep-up]", "アプリのリポジトリから配管を検出して最小の検証用リポジトリを作り、段階0の適合テストに通るまで値を試す（設計書 第24.9節）", InitCommands.InitAsync),
         new("template init", "template init <dir> [--template web-socketio]", "ひな形から検証用リポジトリを作る", TemplateCommands.InitAsync),
-        new("instructions init", "instructions init [--repo <dir>] [--files CLAUDE.md,AGENTS.md,GEMINI.md]", "開発エージェント向けの指示のファイル（CLAUDE.md など）に、custos の AI 向けの指示書を参照する節を書く", InstructionsCommands.InitAsync),
+        new("instructions init", "instructions init [--repo <dir>] [--files CLAUDE.md,.claude/CLAUDE.md,AGENTS.md,GEMINI.md] [--with adapter]", "開発エージェント向けの指示のファイル（CLAUDE.md など）に、custos の AI 向けの指示書を参照する節を、テンプレート（templates/agents/）から書く。--with adapter で、アダプタ（テスト用API）の実装方法と確かめ方の節も足す", InstructionsCommands.InitAsync),
         new("selftest", "selftest [--data-dir-selftest <dir>] [--keep] [--onboarding [--no-baseline] [--seed N]]", "参照アプリ（既知のバグ入り）で、フレームワーク自体の回帰テストをする。--onboarding は、手書きの設定なしで init、observe、draft を通す確認（設計書 第27.7節）", SelftestCommands.RunAsync),
         new("reference check", "reference check [--game <ID>]", "参照モデルとの食い違いを調べる（手のログを参照モデルで再生する）", ReferenceCommands.CheckAsync),
 

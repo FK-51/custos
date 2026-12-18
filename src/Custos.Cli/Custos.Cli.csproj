@@ -14,6 +14,8 @@
   <ItemGroup>
     <!-- AI 向けの指示書（custos instructions init が参照させる）。custos を入れた場所（実行ファイルの隣の docs/）にも置く。指示書から設計書を参照するので、設計書も置く -->
     <None Include="../../docs/agents/**/*.md" Link="docs/agents/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- 指示のファイルに書く節のテンプレート（custos instructions init） -->
+    <None Include="../../templates/agents/*.md" Link="templates/agents/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../docs/design.md" Link="docs/design.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

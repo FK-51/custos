@@ -119,6 +119,7 @@ compose のファイルは `environment.yaml` から生成し、`<data>/compose/
 | 3 | ledger build、explore、loop、hidden run、keys init、intake check |
 | 4 | seeds check、calibrate、canary、sample、maturity、release |
 | 5 | perf run、perf compare、perf capacity |
-| 6 | template init、reference check、selftest |
+| 6 | template init、reference check、selftest、instructions init |
+| いつでも | testapi check（テスト用API の自己検査）、dashboard（検証の状況の画面） |
 | ドライバ | adapter verify、adapter mutants、adapter coverage、adapter roles、adapter sandbox-check、adapter author、adapter accept（適合キット。docs/usage.md の「ドライバを書かせる」） |
 
