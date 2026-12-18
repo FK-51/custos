@@ -1,0 +1,8 @@
+version: 1
+name: kit-game
+# 適合キットの観測の正しさ：二人が登録して部屋に入り、ボットが対局を最後まで打つ。部屋の一覧と、確認応答つきの要求も混ぜる
+steps:
+  - include: { file: two-players-start.yaml }
+  - emit: { user: bob, event: showRooms, args: [{}], ack: true }
+  - bot: { users: [alice, bob], policy: random, seed: 7, max_moves: 20, timeout_ms: 60000 }
+  - settle: { quiet_ms: 600 }

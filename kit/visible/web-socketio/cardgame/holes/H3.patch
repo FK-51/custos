@@ -1,0 +1,11 @@
+diff -ru a/server.js b/server.js
+--- a/server.js
++++ b/server.js
+@@ -97,6 +97,7 @@
+     cardNumber: game.deck.length,
+     wins: game.wins.slice(),
+     trick: game.trick,
++    opponentHand: game.hands[other].slice(),
+   };
+ }
+ 

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    解析器の規則 CUS010 の見本：ドライバ（アセンブリの名前が Custos.Drivers. で始まる）が、所見（Finding）を作る。
+    ビルドが失敗しなければならない（Custos.Analyzers.Tests の DriverBoundaryBuildTests が dotnet build して確かめる）。
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../../../../src/Custos.Core/Custos.Core.csproj" />
+  </ItemGroup>
+</Project>

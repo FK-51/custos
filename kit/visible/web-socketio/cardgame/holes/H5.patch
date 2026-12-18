@@ -1,0 +1,13 @@
+diff -ru a/server.js b/server.js
+--- a/server.js
++++ b/server.js
+@@ -178,6 +178,9 @@
+   const b = game.played[1][game.played[1].length - 1];
+   if (a > b) game.wins[0] += 1;
+   else if (b > a) game.wins[1] += 1;
++  if (game.trick === 3) {
++    game.seq += 1;
++  }
+   log(game, 'trick_end', null, [{ type: 'TRICK', trick: game.trick, cards: [a, b] }]);
+   scheduleTrickSummary(game, game.trick, game.wins);
+   game.trick += 1;

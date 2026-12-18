@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- web-socketio のドライバ：Engine.IO と Socket.IO の読み書き（JavaScript と同じ JSON の読み書きを含む）。判定器は含めない（解析器 CUS010）。 -->
+  <ItemGroup>
+    <ProjectReference Include="../../../../src/Custos.Web.Wire/Custos.Web.Wire.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Custos.Web.SocketIO.Tests" />
+  </ItemGroup>
+</Project>

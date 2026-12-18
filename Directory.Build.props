@@ -49,6 +49,18 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
+  <!--
+    ドライバ（drivers/ の下のプロジェクト）は、判定の名前空間を参照できない（アダプタ適合キットの作業指示書 制約3。解析器 CUS010、CUS011）。
+    解析器は build_property.CustosLayer でドライバのプロジェクトを見分ける（アセンブリの名前が Custos.Drivers. で始まるものも同じに扱う）。
+    ドライバの置き場所に Directory.Build.* を置いてこの設定を外すことは、キットのコードの検査で禁じる。
+  -->
+  <PropertyGroup Condition="$([System.String]::Copy('$(MSBuildProjectDirectory)').Replace('\','/').Contains('/drivers/'))">
+    <CustosLayer>driver</CustosLayer>
+  </PropertyGroup>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="CustosLayer" />
+  </ItemGroup>
+
   <!-- 禁止構文（dynamic、! 演算子、警告の抑止）を検出する自前のアナライザーを全プロジェクトに付ける -->
   <!-- アナライザーはコンパイラ（ビルドするマシン）の中で動くので、発行先の RID（-r）を引き継がない。
        引き継ぐと、x64 のマシンで arm64 向けに発行したときに、arm64 のアナライザーを読めずに失敗する -->

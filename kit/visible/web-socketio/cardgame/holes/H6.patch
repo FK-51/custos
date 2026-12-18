@@ -1,0 +1,23 @@
+diff -ru a/public/index.html b/public/index.html
+--- a/public/index.html
++++ b/public/index.html
+@@ -24,18 +24,7 @@
+     }));
+     $('.show-rooms-btn').addEventListener('click', () => {
+       socket.emit('showRooms', {}, (r) => {
+-        const list = $('#rooms');
+-        list.replaceChildren();
+-        for (const x of r.rooms) {
+-          const row = document.createElement('div');
+-          row.className = 'room-row';
+-          const button = document.createElement('button');
+-          button.className = 'room-entry';
+-          button.dataset.id = x.id;
+-          button.textContent = x.name + ' | ' + x.players + ' / 2';
+-          row.appendChild(button);
+-          list.appendChild(row);
+-        }
++        $('#rooms').innerHTML = r.rooms.map((x) => '<div class="room-row"><button class="room-entry" data-id="' + x.id + '">' + x.name + ' | ' + x.players + ' / 2</button></div>').join('');
+       });
+     });
+   </script>

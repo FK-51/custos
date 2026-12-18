@@ -224,6 +224,28 @@ public static class LabCommands
         return Task.FromResult(0);
     }
 
+    /// <summary>
+    /// custos record facts [--since N] [--check]：ドライバが生の記録から作った事実（1件1行）。--check なら、いままでの記録（events.jsonl）と
+    /// 1対1に対応するかを比べる（アダプタ適合キットの作業指示書 タスク3。作り替えの間だけの確かめ）。一致しなければ終了コード 1。
+    /// </summary>
+    public static Task<int> RecordFactsAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(args);
+        if (context.Environment is not Custos.Core.Adapters.IFactsDiagnostics diagnostics)
+        {
+            throw new CustosException("このアダプタは事実を出しません");
+        }
+
+        var lines = diagnostics.Facts(args.Number("since", 0), args.Flag("check"), args.Get("session"));
+        foreach (var line in lines)
+        {
+            CliContext.Out(line);
+        }
+
+        return Task.FromResult(args.Flag("check") && lines.Any(l => l.StartsWith("# 事実にない行", StringComparison.Ordinal) || l.StartsWith("# 記録にない事実", StringComparison.Ordinal)) ? 1 : 0);
+    }
+
     /// <summary>custos logs。</summary>
     public static async Task<int> LogsAsync(CliContext context, CliArgs args, CancellationToken cancellationToken)
     {

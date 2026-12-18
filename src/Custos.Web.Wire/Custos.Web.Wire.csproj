@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Web 群の基盤の、生の記録（raw.jsonl）と、HTTP/1.1・WebSocket の枠の読み書き。プロトコル（Socket.IO など）は解釈しない。
+    記録用のプロキシ、基盤、Web 群のドライバが共有する（ドライバが参照してよい名前空間。解析器 CUS010）。
+  -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Custos.Web.SocketIO.Tests" />
+  </ItemGroup>
+</Project>

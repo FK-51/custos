@@ -1,0 +1,11 @@
+# 適合キットの作成役（作業指示書 タスク9）。アダプタ作成役（adapter_author）と題材作成役（kit_author）には、別のエージェントかモデルを割り当てる
+# （同じモデルだと、題材を作る側の思い込みと、ドライバを書く側の思い込みが重なり、題材がドライバの誤りを見逃す）。
+version: 1
+defaults:
+  agent: claude-code
+roles:
+  adapter_author: { agent: claude-code, model: claude-opus-5-5 }
+  kit_author: { agent: claude-code, model: claude-sonnet-5-5 }
+constraints:
+  - differ: [adapter_author, kit_author]
+on_violation: error

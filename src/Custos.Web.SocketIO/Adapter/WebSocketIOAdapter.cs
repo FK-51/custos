@@ -3,15 +3,20 @@ using System.Text.Json.Nodes;
 using Custos.Core.Adapters;
 using Custos.Core.Config;
 using Custos.Core.Conformance;
+using Custos.Core.Drivers;
+using Custos.Core.Facts;
+using Custos.Core.Foundations;
 using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
-using Custos.SocketIO.Wire;
-using Custos.Web.SocketIO.Conformance;
-using Custos.Web.SocketIO.Docker;
-using Custos.Web.SocketIO.Lab;
-using Custos.Web.SocketIO.Scenarios;
-using Custos.Web.SocketIO.State;
+using Custos.Drivers.WebSocketIO;
+using Custos.Drivers.WebSocketIO.Wire;
+using Custos.Web.Drivers;
+using Custos.Web.Docker;
+using Custos.Web.Lab;
+using Custos.Verification.Scenarios;
+using Custos.Verification.State;
+using Custos.Verification;
 
 namespace Custos.Web.SocketIO.Adapter;
 
@@ -20,13 +25,16 @@ namespace Custos.Web.SocketIO.Adapter;
 /// 検証環境は Docker のコンテナで組み（<see cref="Lab.Lab"/>）、利用者側の通信は記録用のプロキシを通し、状態は DB・通信・画面から読む。
 /// コマンドの処理（共通コア）は、<see cref="IPlatformAdapter"/> を通してだけ、ここにある部品を使う。
 /// </summary>
-public sealed class WebSocketIOAdapter : IPlatformAdapter
+public sealed class WebSocketIOAdapter : IPlatformAdapter, IPlatform
 {
     /// <summary>app.yaml の adapter に書く名前。</summary>
     public const string AdapterName = "web-socketio";
 
     private readonly string? _dockerHost;
     private Lab.Lab? _lab;
+    private WebSocketIODriver? _driver;
+    private string? _driverSession;
+    private WebFoundation? _foundation;
 
     /// <summary>作る。検証環境（Docker への接続）は、初めて使うときに作る。dockerHost を省くと、環境変数 DOCKER_HOST か colima の custos プロファイルのソケット。</summary>
     public WebSocketIOAdapter(Workspace workspace, ConfigSet config, string? dockerHost, Action<string> log)
@@ -39,7 +47,6 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
         Log = log;
         _dockerHost = dockerHost;
         Environment = new WebEnvironment(this);
-        Conformance = new WebConformanceSuite(this);
         Judging = new WebJudging(this);
         Reproduction = new WebReproduction(this);
         Agents = new WebAgentRoles(this);
@@ -58,7 +65,7 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
     public IVerificationEnvironment Environment { get; }
 
     /// <inheritdoc />
-    public IConformanceSuite Conformance { get; }
+    public IPlatform Platform => this;
 
     /// <inheritdoc />
     public IMachineJudging? Judging { get; }
@@ -75,8 +82,72 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
     /// <inheritdoc />
     public IPerformance? Performance { get; }
 
-    /// <summary>検証環境（初めて使うときに作る）。</summary>
-    internal Lab.Lab Lab => _lab ??= new Lab.Lab(Workspace, Config, new DockerCli(Workspace.DockerConfigDir, _dockerHost ?? DefaultDockerHost()), Log);
+    /// <inheritdoc />
+    public IDriver? Driver => CurrentDriver;
+
+    /// <summary>いまのセッションのドライバ（Web 群の基盤が渡すものだけを使う。起動していなければ null）。セッションが変われば作り直す。</summary>
+    internal WebSocketIODriver? CurrentDriver
+    {
+        get
+        {
+            if (!Lab.HasState)
+            {
+                return null;
+            }
+
+            var session = Lab.State.SessionId;
+            if (_driver == null || _driverSession != session)
+            {
+                _driver = new WebSocketIODriver(WebDriverContext.Create(Lab, Log));
+                _driverSession = session;
+            }
+
+            return _driver;
+        }
+    }
+
+    /// <summary>
+    /// テスト用ビルドに入れるアプリの中の部品の置き場所を差し替える（適合キットの変異 M17 だけが使う。環境変数 CUSTOS_KIT_IN_APP_PART）。
+    /// </summary>
+    internal static string? InAppPart => System.Environment.GetEnvironmentVariable("CUSTOS_KIT_IN_APP_PART") is { Length: > 0 } path ? path : null;
+
+    /// <summary>本番用ビルドにもアプリの中の部品を入れる（適合キットの変異 M16 だけが使う。環境変数 CUSTOS_KIT_IN_APP_PART_IN_PRODUCTION=1）。</summary>
+    internal static bool InAppPartInProduction => System.Environment.GetEnvironmentVariable("CUSTOS_KIT_IN_APP_PART_IN_PRODUCTION") == "1";
+
+    /// <summary>検証環境（初めて使うときに作る）。作り替えの間だけ、Lab から基盤とドライバ（IPlatform）を引けるようにする。</summary>
+    internal Lab.Lab Lab
+    {
+        get
+        {
+            if (_lab == null)
+            {
+                // 利用者として話す部品（client）の作り方は、ドライバの宣言から渡す（基盤はドライバの中身を知らない）
+                var userAgents = new Dictionary<string, string>(StringComparer.Ordinal) { ["client"] = WebSocketIODriver.UserAgentProject };
+                _lab = new Lab.Lab(Workspace, Config, new DockerCli(Workspace.DockerConfigDir, _dockerHost ?? DefaultDockerHost()), Log, userAgents, InAppPart ?? WebSocketIODriver.InAppPartDir, InAppPartInProduction);
+                LabPlatforms.Register(_lab, this);
+            }
+
+            return _lab;
+        }
+    }
+
+    /// <inheritdoc />
+    IFoundation IPlatform.Foundation => _foundation ??= new WebFoundation(Lab, Log);
+
+    /// <inheritdoc />
+    IDriver IPlatform.Driver => CurrentDriver ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
+
+    /// <inheritdoc />
+    IDriver IPlatform.DriverFor(string session) => new WebSocketIODriver(WebDriverContext.ForSession(Lab, session, Log));
+
+    /// <inheritdoc />
+    ConfigSet IPlatform.Config => Config;
+
+    /// <inheritdoc />
+    Workspace IPlatform.Workspace => Workspace;
+
+    /// <inheritdoc />
+    Action<string> IPlatform.Log => Log;
 
     /// <summary>場所。</summary>
     internal Workspace Workspace { get; }
@@ -111,7 +182,7 @@ public sealed class WebSocketIOAdapter : IPlatformAdapter
 }
 
 /// <summary>検証環境（Docker のコンテナ、記録用のプロキシ、コンテナの中の部品）。</summary>
-internal sealed class WebEnvironment : IVerificationEnvironment
+internal sealed class WebEnvironment : IVerificationEnvironment, IFactsDiagnostics
 {
     private readonly WebSocketIOAdapter _adapter;
 
@@ -143,7 +214,7 @@ internal sealed class WebEnvironment : IVerificationEnvironment
             containers[name] = await lab.ContainerStateAsync(name, cancellationToken).ConfigureAwait(false);
         }
 
-        var activity = lab.Records.Activity();
+        var activity = lab.ReadProxyActivity();
         return new JsonObject
         {
             ["project"] = state.Project,
@@ -156,7 +227,7 @@ internal sealed class WebEnvironment : IVerificationEnvironment
             ["proxy"] = new JsonObject
             {
                 ["last_activity"] = activity.LastActivity.ToString("O", CultureInfo.InvariantCulture),
-                ["last_seq"] = activity.LastSeq,
+                ["raw_last_seq"] = activity.LastSeq,
                 ["open_connections"] = activity.OpenConnections,
                 ["open_websockets"] = activity.OpenWebSockets,
             },
@@ -165,7 +236,7 @@ internal sealed class WebEnvironment : IVerificationEnvironment
     }
 
     public Task<SettleResult> SettleAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken) =>
-        _adapter.Lab.SettleAsync(quiet, timeout, cancellationToken);
+        PlatformControl.SettleAsync(_adapter, quiet, timeout, cancellationToken);
 
     public Task<SnapshotInfo> SnapshotSaveAsync(string name, bool overwrite, CancellationToken cancellationToken) =>
         _adapter.Lab.SnapshotSaveAsync(name, overwrite, cancellationToken);
@@ -176,16 +247,16 @@ internal sealed class WebEnvironment : IVerificationEnvironment
             .ToList();
 
     public Task<JsonObject> ResetAsync(string snapshot, CancellationToken cancellationToken) =>
-        _adapter.Lab.ResetAsync(snapshot, skipDbReplace: false, cancellationToken);
+        PlatformControl.ResetAsync(_adapter, snapshot, skipDbReplace: false, cancellationToken);
 
     public Task<ScenarioResult> RunScenarioAsync(Run? run, Scenario scenario, CancellationToken cancellationToken) =>
-        new ScenarioRunner(_adapter.Lab, run, _adapter.Log).RunAsync(scenario, cancellationToken);
+        new ScenarioRunner(_adapter.Lab.Platform(), run, _adapter.Log).RunAsync(scenario, cancellationToken);
 
     public async Task<StateReport> ReadStateAsync(IReadOnlyList<StateKey> keys, string page, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(keys);
         var lab = _adapter.Lab;
-        var reader = new StateReader(lab);
+        var reader = new StateReader(lab.Platform());
 
         // 画面から読むキーがあるときだけ、ブラウザにつなぐ
         var browser = keys.Any(k => k.Source is DomSource) ? await lab.BrowserAsync(1, false, cancellationToken).ConfigureAwait(false) : null;
@@ -196,10 +267,38 @@ internal sealed class WebEnvironment : IVerificationEnvironment
     public IEnumerable<string> FormatRecords(RecordQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        return Format(_adapter.Lab.Records.Read(query.Since), query);
+        var driver = _adapter.CurrentDriver ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
+        return Format(driver.Facts(query.Since), query);
     }
 
     public Task<string> AppLogsAsync(CancellationToken cancellationToken) => _adapter.Lab.AppLogsAsync(null, cancellationToken);
+
+    public IReadOnlyList<string> Facts(long since, bool check, string? session = null)
+    {
+        var driver = session != null
+            ? ((IPlatform)_adapter).DriverFor(session)
+            : _adapter.CurrentDriver ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
+        var facts = driver.Facts(since);
+        var lines = facts.Select(FactLog.Serialize).ToList();
+        if (check)
+        {
+            // 作り替えの間に使った、いままでの記録（events.jsonl）との1対1の照合。記録用のプロキシは events.jsonl を書かなくなったので、
+            // events.jsonl のある古いセッションだけで照合できる
+            var dir = Path.Combine(_adapter.Workspace.RecordsDir, session ?? _adapter.Lab.State.SessionId);
+            if (!File.Exists(Path.Combine(dir, "events.jsonl")))
+            {
+                lines.Add("# このセッションには、いままでの記録（events.jsonl）がありません（照合できるのは、作り替えの前と間のセッションだけ）");
+                return lines;
+            }
+
+            var result = FactsComparison.Compare(new LegacyRecordStore(dir).Read(), driver.Facts(0));
+            lines.Add($"# いままでの記録 {result.Legacy} 行、事実 {result.Facts} 件：{(result.Same ? "1対1で一致" : $"不一致（事実にない行 {result.Missing.Count}、記録にない事実 {result.Extra.Count}）")}");
+            lines.AddRange(result.Missing.Take(20).Select(k => "# 事実にない行：" + k));
+            lines.AddRange(result.Extra.Take(20).Select(k => "# 記録にない事実：" + k));
+        }
+
+        return lines;
+    }
 
     public async Task<JsonNode?> CallAsync(string component, string method, JsonObject parameters, CancellationToken cancellationToken)
     {
@@ -215,84 +314,49 @@ internal sealed class WebEnvironment : IVerificationEnvironment
         return await session.CallAsync(method, parameters, TimeSpan.FromMinutes(5), cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>記録を1件1行にする。All でなければ、Socket.IO のイベント（読み解けたもの）だけ。</summary>
-    private static IEnumerable<string> Format(IReadOnlyList<RecordEntry> entries, RecordQuery query)
+    /// <summary>
+    /// 事実を1件1行にする（custos record show）。All でなければ、送受信の事実のうち生存確認でないものだけ。Since と表示の番号は事実の通し番号。
+    /// </summary>
+    private static IEnumerable<string> Format(IReadOnlyList<Fact> facts, RecordQuery query)
     {
-        foreach (var entry in entries)
+        foreach (var fact in facts)
         {
-            if (!query.All && !(entry.Kind == "eio" && entry.Sio is not null and not "pending"))
+            if (!query.All && fact is not MessageFact { Keepalive: false })
             {
                 continue;
             }
 
-            if (query.EventName != null && entry.EventName != query.EventName)
+            if (query.EventName != null && (fact as MessageFact)?.Name != query.EventName)
             {
                 continue;
             }
 
             if (query.Raw)
             {
-                yield return RecordJson.Serialize(entry);
+                yield return FactLog.Serialize(fact);
                 continue;
             }
 
-            var args = entry.Args?.ToJsonString() ?? string.Empty;
-            if (args.Length > 300)
+            var what = fact switch
             {
-                args = args[..300] + "…";
-            }
-
-            var what = entry.Kind switch
-            {
-                "eio" => $"{entry.Sio} {entry.EventName} {args}{(entry.Ack is { } ack ? $" ack={ack}" : string.Empty)}{(entry.Valid == false ? " [invalid: " + entry.Error + "]" : string.Empty)}",
-                "http" => $"{entry.Method} {entry.Target} -> {entry.Status}{(entry.Blocked == true ? " [blocked]" : string.Empty)}",
-                _ => $"{entry.Kind} {entry.Event} {entry.Error}",
+                MessageFact m => $"{(m.Direction == MessageDirection.ToApp ? "→" : "←")} {m.User ?? "-",-10} {m.Transport ?? "-",-9} {m.Channel.ToString().ToLowerInvariant()} {m.Name} {Excerpt(m.Payload?.ToJsonString() ?? (m.PayloadSize > 0 ? $"（{m.PayloadSize} バイト、sha256 {m.PayloadSha256}）" : string.Empty))}{(m.Correlation is { } c ? $" corr={c}" : string.Empty)}{(m.Valid ? string.Empty : " [invalid: " + m.Error + "]")}",
+                ConnectionFact c => $"接続 {c.Event.ToString().ToLowerInvariant()} {c.User ?? "-"} {c.AppId ?? string.Empty} {c.Reason ?? string.Empty}",
+                ControlFact c => $"制御 {c.Action.ToString().ToLowerInvariant()} {(c.Ok ? "ok" : "ng")} {c.Detail}",
+                UnreadableFact u => $"読めなかったもの {u.Reason}",
+                _ => fact.Kind.ToString(),
             };
-            yield return $"{entry.Seq,6} {entry.Ts:HH:mm:ss.fff} c{entry.Conn} {entry.Client,-15} {entry.Sid ?? "-",-22} {entry.Transport ?? "-",-9} {entry.Dir ?? "-",-3} {what}";
+            var connection = fact switch
+            {
+                MessageFact m => m.Connection,
+                ConnectionFact c => c.Connection,
+                _ => "-",
+            };
+            yield return $"{fact.Seq,6} {fact.At:HH:mm:ss.fff} {connection,-22} {what}";
         }
     }
+
+    private static string Excerpt(string text) => text.Length > 300 ? text[..300] + "…" : text;
 
     private EnvironmentInfo Info(LabState state) =>
         new(state.Project, state.SessionId, state.BuildKind, state.AppImage, state.RecordsDir, state.Breakage, state.Profile, _adapter.Lab.PublicUrl);
-}
-
-/// <summary>適合テスト（A〜F。項目は <see cref="WebConformance"/>）。</summary>
-internal sealed class WebConformanceSuite : IConformanceSuite
-{
-    private readonly WebSocketIOAdapter _adapter;
-
-    public WebConformanceSuite(WebSocketIOAdapter adapter)
-    {
-        _adapter = adapter;
-    }
-
-    public IReadOnlyList<string> Breakages => ComposeWriter.Breaks.All;
-
-    public IReadOnlyDictionary<string, IReadOnlyList<string>> BreakageExpectations => WebConformance.BreakageExpectations;
-
-    public IReadOnlyList<IConformanceItem> Items() => WebConformance.Items();
-
-    /// <summary>壊し方に合わせて環境を作り直す（ネットワークやマウントを変える壊し方だけ）。</summary>
-    public async Task PrepareAsync(IReadOnlySet<string> breakage, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(breakage);
-        var lab = _adapter.Lab;
-        var needed = breakage.Where(b => ComposeWriter.Breaks.NeedRecreate.Contains(b)).Order(StringComparer.Ordinal).ToList();
-        var current = lab.HasState ? lab.State.Breakage.Where(b => ComposeWriter.Breaks.NeedRecreate.Contains(b)).Order(StringComparer.Ordinal).ToList() : null;
-        if (current != null && current.SequenceEqual(needed, StringComparer.Ordinal))
-        {
-            return;
-        }
-
-        var build = lab.HasState ? lab.State.BuildKind : "production";
-        var profile = lab.HasState ? lab.State.Profile : null;
-        _adapter.Log(needed.Count > 0 ? $"壊し方（{string.Join(", ", needed)}）に合わせて環境を作り直します" : "通常の環境に作り直します");
-        await lab.UpAsync(new UpOptions(build, needed.ToHashSet(StringComparer.Ordinal), profile, false, false), cancellationToken).ConfigureAwait(false);
-    }
-
-    public void Attach(ConformanceContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        context.Add(_adapter.Lab);
-    }
 }

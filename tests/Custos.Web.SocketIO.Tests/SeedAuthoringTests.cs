@@ -1,7 +1,7 @@
 using Custos.Core.Calibration;
 using Custos.Core.Util;
+using Custos.Verification.Calibration;
 using Custos.Statistics.Sampling;
-using Custos.Web.SocketIO.Calibration;
 
 namespace Custos.Web.SocketIO.Tests;
 

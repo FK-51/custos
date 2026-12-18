@@ -1,0 +1,12 @@
+diff -ru a/server.js b/server.js
+--- a/server.js
++++ b/server.js
+@@ -261,7 +261,7 @@
+   });
+ 
+   on(socket, 'playerChoice', (data) => {
+-    const game = games.get(data?.roomId);
++    const game = games.get(data.roomId);
+     if (!game) return;
+     const index = game.players.findIndex((p) => p.socketId === socket.id);
+     if (index !== game.current || typeof data.choice !== 'number') return;

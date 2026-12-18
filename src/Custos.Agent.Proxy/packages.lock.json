@@ -5,7 +5,7 @@
       "custos.agent.common": {
         "type": "Project"
       },
-      "custos.socketio.wire": {
+      "custos.web.wire": {
         "type": "Project"
       }
     },

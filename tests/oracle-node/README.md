@@ -1,7 +1,7 @@
 # oracle-node（Socket.IO の読み解きの正解作り。テスト専用）
 
 段階0の指示書 タスク5「Socket.IO と、その下の Engine.IO の読み解きは、C# で書く。公式の JavaScript の実装を正解として使い、テストする」のための Node.js のコード。
-ここで作った正解のデータと、公式のサーバー・クライアントを使って、C# 側（`Custos.SocketIO.Wire`、記録用のプロキシ）の読み解きを照らし合わせる。
+ここで作った正解のデータと、公式のサーバー・クライアントを使って、C# 側（web-socketio のドライバの `Custos.Drivers.WebSocketIO.Wire`、記録用のプロキシ）の読み解きを照らし合わせる。
 
 ## 版
 

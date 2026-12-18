@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Custos.Core.Config;
-using Custos.Web.SocketIO.Determinism;
+using Custos.Core.Facts;
+using Custos.Verification.Determinism;
 
 namespace Custos.Web.SocketIO.Tests;
 
@@ -47,15 +48,24 @@ public class DeterminismNormalizeTests
 /// <summary>送信された状態の比べ方（校正用バグの品質チェックで、V2「送信された状態が変わる」を見る。第19.11節）。</summary>
 public class SentNodeTests
 {
-    private static Custos.SocketIO.Wire.RecordEntry Connect(long seq, string eioSid, string socketId) => new()
+    private static readonly FactOrigin Origin = new(RawStreams.Traffic, 1, 1);
+
+    /// <summary>アプリが接続を受け入れた（CONNECT の応答。socket.id が付く）。</summary>
+    private static ConnectionFact Connect(long seq, string connection, string socketId) => new()
     {
-        Seq = seq, Kind = "eio", Dir = "s2c", Sio = "connect", Sid = eioSid, Args = new JsonArray(new JsonObject { ["sid"] = socketId }),
+        Seq = seq, At = DateTimeOffset.UnixEpoch, Origin = Origin, Connection = connection, Event = ConnectionEvent.Opened, AppId = socketId,
     };
 
-    private static Custos.SocketIO.Wire.RecordEntry Event(long seq, string eioSid, string name, JsonNode payload) => new()
+    /// <summary>アプリから届いた知らせ（引数は1つ）。</summary>
+    private static MessageFact Event(long seq, string connection, string name, JsonNode payload)
     {
-        Seq = seq, Kind = "eio", Dir = "s2c", Sio = "event", Sid = eioSid, EventName = name, Args = new JsonArray(payload),
-    };
+        var (inline, size, sha) = FactJson.Payload(new JsonArray(payload));
+        return new()
+        {
+            Seq = seq, At = DateTimeOffset.UnixEpoch, Origin = Origin, Direction = MessageDirection.FromApp, Connection = connection, Channel = MessageChannel.Event, Name = name,
+            Payload = inline, PayloadSize = size, PayloadSha256 = sha,
+        };
+    }
 
     [Fact]
     public void IdsAreRenumberedAndInterleavingAcrossSocketsIsIgnored()

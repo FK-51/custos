@@ -1,0 +1,14 @@
+{
+  "name": "custos-kit-cardgame",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Custos の適合キットの見える題材（web-socketio）：2人のカードゲーム。真実の記録を書き出す。本番では使わない。",
+  "license": "UNLICENSED",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "socket.io": "4.8.1"
+  }
+}

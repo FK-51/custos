@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Custos.Agent.Common/Custos.Agent.Common.csproj" />
-    <ProjectReference Include="../Custos.SocketIO.Wire/Custos.SocketIO.Wire.csproj" />
+    <ProjectReference Include="../Custos.Web.Wire/Custos.Web.Wire.csproj" />
   </ItemGroup>
 </Project>

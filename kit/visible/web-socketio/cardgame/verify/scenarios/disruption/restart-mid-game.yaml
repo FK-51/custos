@@ -1,0 +1,8 @@
+# 対局の途中で、アプリを再起動する
+version: 1
+name: restart-mid-game
+description: 対局の途中でアプリが再起動する
+steps:
+  - include: { file: two-players-start.yaml }
+  - restart_app: {}
+  - settle: { quiet_ms: 800 }

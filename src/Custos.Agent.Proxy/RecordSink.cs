@@ -1,21 +1,21 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
-using Custos.SocketIO.Wire;
+using Custos.Web.Wire;
 
 namespace Custos.Agent.Proxy;
 
 /// <summary>
-/// 記録の書き出し。events.jsonl に1行1件で追記し、生の通信を raw/ に残し、
-/// 最後に動きがあった時刻を activity.json に書く（管理側の完了待ちに使う）。
+/// 記録の書き出し。基盤の生の記録（raw.jsonl：プロトコルを解釈しない単位。アダプタ適合キットの作業指示書 タスク3の2）を書き、
+/// プロトコルの経路の生の通信を raw/ に残し、状態（最後に生の記録を書いた時刻、開いている接続と要求の数、読み込んだ規則の版）を activity.json に書く。
+/// 完了待ちの「動き」の判断（生存確認を除くなど）は、プロトコルを知るドライバが生の記録から行う。
 /// </summary>
 public sealed class RecordSink : IDisposable
 {
     private readonly object _gate = new();
     private readonly string _dir;
-    private readonly StreamWriter _events;
+    private readonly RawLogWriter _rawLog;
     private readonly Dictionary<string, FileStream> _raw = new(StringComparer.Ordinal);
-    private long _seq;
     private DateTimeOffset _lastActivity = DateTimeOffset.UtcNow;
     private DateTimeOffset _lastActivityWrite = DateTimeOffset.MinValue;
     private int _openConnections;
@@ -29,39 +29,23 @@ public sealed class RecordSink : IDisposable
         _dir = dir;
         Directory.CreateDirectory(dir);
         Directory.CreateDirectory(Path.Combine(dir, "raw"));
-        var path = Path.Combine(dir, "events.jsonl");
-        if (File.Exists(path))
-        {
-            _seq = File.ReadLines(path).Count();
-        }
-
-        _events = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read), new UTF8Encoding(false))
-        {
-            AutoFlush = true,
-        };
+        _rawLog = new RawLogWriter(Path.Combine(dir, "raw.jsonl"));
         _timer = new Timer(_ => WriteActivity(force: true), null, TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(200));
     }
 
-    /// <summary>1件を書く。activity が true なら「動きがあった」として時刻を進める。</summary>
-    public void Write(RecordEntry entry, bool activity)
+    /// <summary>生の記録を1単位書き、最後に書いた時刻を進める。通し番号を返す。</summary>
+    public long WriteRawRecord(WebRawRecord record)
     {
-        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(record);
+        long seq;
         lock (_gate)
         {
-            entry.Seq = ++_seq;
-            if (entry.Ts == default)
-            {
-                entry.Ts = DateTimeOffset.UtcNow;
-            }
-
-            _events.WriteLine(RecordJson.Serialize(entry));
-            if (activity)
-            {
-                _lastActivity = entry.Ts;
-            }
+            seq = _rawLog.Append(record);
+            _lastActivity = DateTimeOffset.UtcNow;
         }
 
         WriteActivity(force: false);
+        return seq;
     }
 
     /// <summary>動きがあったことだけを記録する（記録の行は書かない）。</summary>
@@ -118,7 +102,7 @@ public sealed class RecordSink : IDisposable
         Interlocked.Add(ref _openWebSockets, delta);
     }
 
-    /// <summary>処理中の要求（長いポーリングを除く）の数を増減する。</summary>
+    /// <summary>処理中の要求の数を増減する。</summary>
     public void Inflight(int delta)
     {
         Interlocked.Add(ref _inflight, delta);
@@ -149,7 +133,7 @@ public sealed class RecordSink : IDisposable
             snapshot = new JsonObject
             {
                 ["last_activity"] = _lastActivity.ToString("O", CultureInfo.InvariantCulture),
-                ["last_seq"] = _seq,
+                ["raw_last_seq"] = _rawLog.LastSeq,
                 ["open_connections"] = Volatile.Read(ref _openConnections),
                 ["open_websockets"] = Volatile.Read(ref _openWebSockets),
                 ["inflight"] = Volatile.Read(ref _inflight),
@@ -177,7 +161,7 @@ public sealed class RecordSink : IDisposable
         WriteActivity(force: true);
         lock (_gate)
         {
-            _events.Dispose();
+            _rawLog.Dispose();
             foreach (var stream in _raw.Values)
             {
                 stream.Dispose();

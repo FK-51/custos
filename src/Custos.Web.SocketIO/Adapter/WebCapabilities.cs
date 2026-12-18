@@ -10,14 +10,15 @@ using Custos.Core.Results;
 using Custos.Core.Scenarios;
 using Custos.Core.Util;
 using Custos.Statistics.Performance;
-using Custos.Web.SocketIO.Agents;
-using Custos.Web.SocketIO.Calibration;
-using Custos.Web.SocketIO.Determinism;
-using Custos.Web.SocketIO.Judges;
-using Custos.Web.SocketIO.Performance;
-using Custos.Web.SocketIO.Probes;
-using Custos.Web.SocketIO.Repro;
-using Custos.Web.SocketIO.Scenarios;
+using Custos.Verification.Agents;
+using Custos.Verification.Calibration;
+using Custos.Verification.Determinism;
+using Custos.Verification.Judges;
+using Custos.Verification.Performance;
+using Custos.Verification.Probes;
+using Custos.Verification.Repro;
+using Custos.Verification.Scenarios;
+using Custos.Verification;
 
 namespace Custos.Web.SocketIO.Adapter;
 
@@ -34,22 +35,22 @@ internal sealed class WebJudging : IMachineJudging
     public async Task<JudgingResult> JudgeAsync(Run run, long since, Scenario? scenario, CancellationToken cancellationToken)
     {
         var lab = _adapter.Lab;
-        var baseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false) with { RecordsSeq = since };
+        var baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false) with { RecordsSeq = since };
         if (scenario != null)
         {
-            baseline = await JudgeContext.CaptureAsync(lab, cancellationToken).ConfigureAwait(false);
-            var result = await new ScenarioRunner(lab, run, _adapter.Log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
+            baseline = await JudgeContext.CaptureAsync(lab.Platform(), cancellationToken).ConfigureAwait(false);
+            var result = await new ScenarioRunner(lab.Platform(), run, _adapter.Log).RunAsync(scenario, cancellationToken).ConfigureAwait(false);
             run.WriteJson("scenario.json", JsonNode.Parse(Json.SerializeCompact(result)));
-            await lab.SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
+            await lab.Platform().SettleAsync(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         }
 
-        var reports = await JudgeRunner.RunAsync(new JudgeContext(lab, run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
+        var reports = await JudgeRunner.RunAsync(new JudgeContext(lab.Platform(), run, baseline), JudgeRunner.Stage1(), cancellationToken).ConfigureAwait(false);
         return new JudgingResult(reports.SelectMany(r => r.Findings).ToList(), JudgeRunner.Summarize(reports));
     }
 
     public async Task<JudgingResult> BotPlayAsync(Run run, int games, int seed, bool reset, CancellationToken cancellationToken)
     {
-        var (played, findings, reports) = await new BotPlayRunner(_adapter.Lab, run, _adapter.Log).RunAsync(games, seed, reset, cancellationToken).ConfigureAwait(false);
+        var (played, findings, reports) = await new BotPlayRunner(_adapter, run, _adapter.Log).RunAsync(games, seed, reset, cancellationToken).ConfigureAwait(false);
         var summary = new StringBuilder();
         summary.AppendLine(CultureInfo.InvariantCulture, $"対局 {played.Count} 回：最後まで {played.Count(g => g.StopReason == "all_finished")} 回、平均 {(played.Count == 0 ? 0 : played.Average(g => g.Moves)):F1} 手、平均 {(played.Count == 0 ? 0 : played.Average(g => g.Seconds)):F1} 秒");
         summary.Append(JudgeRunner.Summarize(reports));
@@ -57,21 +58,21 @@ internal sealed class WebJudging : IMachineJudging
     }
 
     public Task<IReadOnlyList<Finding>> FuzzAsync(Run run, IReadOnlyList<string> events, int rounds, int seed, CancellationToken cancellationToken) =>
-        new EventFuzzer(_adapter.Lab, run, seed, _adapter.Log).RunAsync(events, rounds, cancellationToken);
+        new EventFuzzer(_adapter, run, seed, _adapter.Log).RunAsync(events, rounds, cancellationToken);
 
     public Task<IReadOnlyList<Finding>> PhasesAsync(Run run, CancellationToken cancellationToken) =>
-        new PhaseProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new PhaseProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 
     public Task<IReadOnlyList<Finding>> AuthorityAsync(Run run, CancellationToken cancellationToken) =>
-        new AuthorityProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new AuthorityProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 
     public Task<IReadOnlyList<Finding>> SecretsAsync(Run run, CancellationToken cancellationToken) =>
-        new SecurityProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new SecurityProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 
     public Task<(JsonObject Summary, IReadOnlyList<Finding> Findings)> ReferenceAsync(Run run, string? game, CancellationToken cancellationToken) =>
-        new ReferenceHarness(_adapter.Lab, run, _adapter.Log).RunAsync(game, cancellationToken);
+        new ReferenceHarness(_adapter, run, _adapter.Log).RunAsync(game, cancellationToken);
 
-    public IReadOnlyList<Finding> StaticChecks(Run run) => Probes.StaticChecks.Run(_adapter.Workspace, run);
+    public IReadOnlyList<Finding> StaticChecks(Run run) => Custos.Verification.Probes.StaticChecks.Run(_adapter.Workspace, run);
 }
 
 /// <summary>段階2の再現性（再生、決定性、制限時間、切断と再起動）。</summary>
@@ -85,12 +86,12 @@ internal sealed class WebReproduction : IReproduction
     }
 
     public Task<IReadOnlyList<Finding>> ReplayAsync(Run run, string? game, CancellationToken cancellationToken) =>
-        new ReplayChecker(_adapter.Lab, run, _adapter.Log).RunAsync(game, cancellationToken);
+        new ReplayChecker(_adapter, run, _adapter.Log).RunAsync(game, cancellationToken);
 
     public async Task<JudgingResult> DeterminismAsync(Run run, int runs, string? scenario, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
-        var result = await new DeterminismRunner(_adapter.Lab, run).MeasureAsync(runs, cancellationToken, scenario).ConfigureAwait(false);
+        var result = await new DeterminismRunner(_adapter, run).MeasureAsync(runs, cancellationToken, scenario).ConfigureAwait(false);
         run.WriteJson("determinism.json", result.ToJson());
         var findings = new List<Finding>();
         if (result.Grade == "statistical")
@@ -103,10 +104,10 @@ internal sealed class WebReproduction : IReproduction
     }
 
     public Task<IReadOnlyList<Finding>> TimeAsync(Run run, CancellationToken cancellationToken) =>
-        new TimeProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new TimeProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 
     public Task<IReadOnlyList<Finding>> DisruptionAsync(Run run, CancellationToken cancellationToken) =>
-        new DisruptionProber(_adapter.Lab, run, _adapter.Log).RunAsync(cancellationToken);
+        new DisruptionProber(_adapter, run, _adapter.Log).RunAsync(cancellationToken);
 }
 
 /// <summary>段階3の AI の役（Claude Code をサンドボックスで動かす。scripted は AI を使わない代役）。</summary>
@@ -119,16 +120,16 @@ internal sealed class WebAgentRoles : IAgentRoles
         _adapter = adapter;
     }
 
-    public string? AgentUnavailable(string agent) => AgentLaunchers.Create(_adapter.Lab, agent).Unavailable();
+    public string? AgentUnavailable(string agent) => AgentLaunchers.Create(_adapter, agent).Unavailable();
 
     public IExplorer CreateExplorer(Run run, RoleAgent explorer)
     {
         ArgumentNullException.ThrowIfNull(explorer);
-        return explorer.IsScripted ? new ScriptedExplorer(_adapter.Lab, run, _adapter.Log) : new AgentExplorer(_adapter.Lab, run, explorer);
+        return explorer.IsScripted ? new ScriptedExplorer(_adapter, run, _adapter.Log) : new AgentExplorer(_adapter, run, explorer);
     }
 
     public IReportChecker CreateReportChecker(LedgerDefinition definition, IReadOnlyList<LedgerEntry> ledger) =>
-        new ReportChecker(_adapter.Lab, definition, ledger);
+        new ReportChecker(_adapter, definition, ledger);
 
     public Task<IReadOnlyList<LoopIteration>> LoopAsync(
         Run run,
@@ -139,15 +140,15 @@ internal sealed class WebAgentRoles : IAgentRoles
         Func<string, string, CancellationToken, Task<string?>> commit,
         Func<IEnumerable<Finding>, string, IReadOnlyList<(string Fingerprint, string BugId, bool Created)>> registerFindings,
         CancellationToken cancellationToken) =>
-        new LoopRunner(_adapter.Lab, run, _adapter.Log).RunAsync(iterations, targets, explorer, fixer, commit, registerFindings, cancellationToken);
+        new LoopRunner(_adapter, run, _adapter.Log).RunAsync(iterations, targets, explorer, fixer, commit, registerFindings, cancellationToken);
 
     public Task<(bool Changed, string Detail)> ProposeFixAsync(Run run, RoleAgent fixer, string bugId, string reproduction, CancellationToken cancellationToken) =>
-        new Fixer(_adapter.Lab, run, fixer, _adapter.Log).ProposeAsync(bugId, reproduction, cancellationToken);
+        new Fixer(_adapter, run, fixer, _adapter.Log).ProposeAsync(bugId, reproduction, cancellationToken);
 
-    public Task ResetFixWorkspaceAsync(CancellationToken cancellationToken) => Fixer.ResetWorkspaceAsync(_adapter.Lab, cancellationToken);
+    public Task ResetFixWorkspaceAsync(CancellationToken cancellationToken) => Fixer.ResetWorkspaceAsync(_adapter, cancellationToken);
 
     public Task<(JsonObject Summary, IReadOnlyList<Finding> Findings)> HiddenAsync(Run run, int visibleRuns, CancellationToken cancellationToken) =>
-        new HiddenRunner(_adapter.Lab, run, _adapter.Log).RunAsync(visibleRuns, cancellationToken);
+        new HiddenRunner(_adapter, run, _adapter.Log).RunAsync(visibleRuns, cancellationToken);
 }
 
 /// <summary>段階4の校正（校正用のビルドを作って回す。検証役と仲裁役は通信の記録を証拠にする）。</summary>
@@ -163,7 +164,7 @@ internal sealed class WebCalibration : ICalibration
     public string Stack => "node-socketio-sqlite";
 
     public Task<IReadOnlyList<SeedCheckResult>> CheckSeedsAsync(Run run, IReadOnlyList<SeedDefinition> seeds, int decks, CancellationToken cancellationToken) =>
-        new SeedChecker(_adapter.Lab, run, _adapter.Log).CheckAsync(seeds, cancellationToken, decks);
+        new SeedChecker(_adapter, run, _adapter.Log).CheckAsync(seeds, cancellationToken, decks);
 
     public async Task<SeedAuthoringResult> AuthorSeedsAsync(Run run, RoleAgent author, int count, int seed, IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
@@ -171,34 +172,34 @@ internal sealed class WebCalibration : ICalibration
         var workspace = _adapter.Workspace;
         IReadOnlyList<SeedDraft> drafts = author.IsScripted
             ? await MutationSeedAuthor.GenerateAsync(workspace, workspace.AppRepo, count, seed, paths, cancellationToken).ConfigureAwait(false)
-            : await new AgentSeedAuthor(_adapter.Lab, run, author).RunAsync(count, cancellationToken).ConfigureAwait(false);
+            : await new AgentSeedAuthor(_adapter, run, author).RunAsync(count, cancellationToken).ConfigureAwait(false);
         var checks = await SeedAuthoring.CheckAsync(workspace.AppRepo, drafts, cancellationToken).ConfigureAwait(false);
         var ids = SeedAuthoring.Save(workspace, checks.Where(c => c.Ok).Select(c => c.Draft));
         return new SeedAuthoringResult(checks.Select(c => new SeedAuthoringRow(c.Draft.Kind, c.Draft.Description, c.Ok, c.Detail)).ToList(), ids);
     }
 
     public Task<CalibrationResult> CalibrateAsync(Run run, IReadOnlyList<SeedDefinition> seeds, IReadOnlyDictionary<string, SeedCheckResult> checks, int realBugs, Func<CancellationToken, Task<IReadOnlyList<Finding>>> explore, CancellationToken cancellationToken) =>
-        new Calibrator(_adapter.Lab, run, _adapter.Log).RunAsync(seeds, checks, realBugs, explore, cancellationToken);
+        new Calibrator(_adapter, run, _adapter.Log).RunAsync(seeds, checks, realBugs, explore, cancellationToken);
 
     public async Task<CanaryRunResult> CanaryAsync(Run run, int count, int seed, CancellationToken cancellationToken)
     {
-        var (results, rate) = await new CanaryRunner(_adapter.Lab, run, _adapter.Log).RunAsync(count, seed, cancellationToken).ConfigureAwait(false);
+        var (results, rate) = await new CanaryRunner(_adapter, run, _adapter.Log).RunAsync(count, seed, cancellationToken).ConfigureAwait(false);
         return new CanaryRunResult(results, rate, CanaryRunner.MaxGames);
     }
 
     public Task<VerifierMeasurement> MeasureVerifierAsync(Run run, string calibrationDir, RoleAgent verifier, CancellationToken cancellationToken) =>
-        VerifierMeasurer.MeasureAsync(_adapter.Lab, run, calibrationDir, verifier, _adapter.Log, cancellationToken);
+        VerifierMeasurer.MeasureAsync(_adapter, run, calibrationDir, verifier, _adapter.Log, cancellationToken);
 
     public Task<BlindVerdict> BlindJudgeAsync(Run run, RoleAgent verifier, TrialReport report, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(report);
-        return BlindVerifier.JudgeAsync(_adapter.Lab, run, verifier, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
+        return BlindVerifier.JudgeAsync(_adapter, run, verifier, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
     }
 
     public Task<ArbiterRuling> ArbitrateAsync(Run run, string target, BlindVerdict claim, TrialReport report, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(report);
-        return Arbiter.ResolveAsync(_adapter.Lab, run, target, claim, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
+        return Arbiter.ResolveAsync(_adapter, run, target, claim, report.RecordsSession, report.RecordsFrom, report.RecordsTo, cancellationToken);
     }
 }
 
@@ -214,7 +215,7 @@ internal sealed class WebPerformance : IPerformance
 
     public async Task<PerfSeries> SeriesAsync(Run run, int runs, int games, int concurrency, int seed, CancellationToken cancellationToken)
     {
-        var (valid, all, environmentProblem) = await PerfRunner.SeriesAsync(_adapter.Lab, runs, games, concurrency, seed, run, "series", cancellationToken).ConfigureAwait(false);
+        var (valid, all, environmentProblem) = await PerfRunner.SeriesAsync(_adapter, runs, games, concurrency, seed, run, "series", cancellationToken).ConfigureAwait(false);
         return new PerfSeries(
             valid.Count,
             all.Count,
@@ -227,5 +228,5 @@ internal sealed class WebPerformance : IPerformance
     }
 
     public Task<JsonObject> CapacityAsync(Run run, int maxConcurrency, CancellationToken cancellationToken) =>
-        PerfRunner.CapacityAsync(_adapter.Lab, run, maxConcurrency, cancellationToken);
+        PerfRunner.CapacityAsync(_adapter, run, maxConcurrency, cancellationToken);
 }

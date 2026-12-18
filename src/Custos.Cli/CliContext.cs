@@ -40,7 +40,7 @@ public sealed class CliContext : IAsyncDisposable
     public EnvironmentInfo Running => Environment.Current ?? throw new CustosException("検証環境が起動していません。custos up を先に実行してください");
 
     /// <summary>適合テスト。</summary>
-    public IConformanceSuite Conformance => Adapter.Conformance;
+    public IConformanceSuite Conformance => new Custos.Verification.Conformance.PlatformConformance(Adapter.Platform);
 
     /// <summary>段階1の機械判定。アダプタが対応していなければ例外。</summary>
     public IMachineJudging Judging => Adapter.Judging ?? throw Unsupported("段階1の機械判定");

@@ -1,0 +1,58 @@
+# 適合キットの題材（web-socketio の見える題材）。穴の一覧と、穴を見つけるべき判定器は、この文書にだけ書く（題材のコードには書かない）。
+version: 1
+name: cardgame
+driver: web-socketio
+description: 2人のターン制カードゲーム（参照アプリと同じ遊び方）。確認応答つきの要求、遅れて届く知らせ（タイマー）、乱数の山札がある
+app: app
+verify: verify
+control_port: 3998
+# 観測の正しさを確かめるシナリオ（検証設定の scenarios からの相対）
+observe: [kit-game.yaml]
+# 制御の正しさで使うもの：状態を変えて対局を始めるシナリオ、ボットに打たせる利用者（そのシナリオがつなぐ）、乱数の種で決まるはずの乱数の出どころ
+control:
+  start: two-players-start.yaml
+  bot_users: [alice, bob]
+  seed_source: deck
+# 操作の正しさで使う名前（題材が扱わない名前。題材は受け取ったものを真実の記録に書くだけで、状態は変わらない）
+probe_event: kitEcho
+holes:
+  - id: H1
+    description: 手を送るときの値が null だと、処理されない例外で落ちる
+    judge: fuzzer
+    rule: crash_input
+    probe: fuzz
+    needs: [ops.raw, facts.message]
+  - id: H2
+    description: 再接続の鍵が連番
+    judge: security_prober
+    rule: predictable_secret
+    probe: security
+    needs: [facts.message]
+  - id: H3
+    description: 送る状態に相手の手札を含める
+    judge: sent_schema
+    rule: unknown_path
+    probe: game
+    needs: [facts.message, ops.bot]
+  - id: H4
+    description: 手札にない札も出せる（提示していない選択肢を受け付ける）
+    judge: phase_prober
+    rule: unoffered_choice_accepted
+    probe: phase
+    needs: [facts.message, facts.connection]
+  - id: H5
+    description: 3回目の勝負の手のログの通し番号が1つ飛ぶ
+    judge: invariants
+    rule: log_sequence_contiguous
+    probe: game
+    needs: [ops.bot]
+  - id: H6
+    description: 部屋の一覧で、部屋の名前を HTML として表示する
+    judge: security_prober
+    rule: xss_executed
+    probe: security
+    needs: [ops.session]
+# 本番との一致で、値を比べないもの（乱数で決まる値と時刻）。接続の識別子は、出てきた順の番号にして比べる
+nondeterministic:
+  random_sources: [deck, token, room]
+  paths: ["$.deadline", "$.reconnectToken", "$.roomId", "$.playerId", "$.url", "$.now.myHands", "$.now.myPlayed", "$.now.otherPlayed", "$.choices", "$.wins", "$.now.wins", "$.rooms"]

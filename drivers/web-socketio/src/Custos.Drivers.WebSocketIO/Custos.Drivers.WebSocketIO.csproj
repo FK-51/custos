@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    web-socketio のドライバ（ホストの側）：基盤の生の記録を Engine.IO と Socket.IO に解いて事実にし、
+    利用者として話すコンテナの部品とアプリの中の部品（テスト用API）を、ドライバの契約（Custos.Core.Drivers）に結ぶ。
+    判定の型は参照できない（解析器 CUS010、CUS011）。
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../../../../src/Custos.Core/Custos.Core.csproj" />
+    <ProjectReference Include="../../../../src/Custos.Web.Wire/Custos.Web.Wire.csproj" />
+    <ProjectReference Include="../Custos.Drivers.WebSocketIO.Wire/Custos.Drivers.WebSocketIO.Wire.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Custos.Web.SocketIO.Tests" />
+  </ItemGroup>
+</Project>

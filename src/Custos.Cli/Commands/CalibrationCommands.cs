@@ -483,6 +483,15 @@ public static class CalibrationCommands
             CliContext.Out("導入中（リリース判定は出しません。設計書 第17.5節）：" + string.Join("、", onboarding.Reasons));
         }
         CliContext.Out(maturity.Metrics.ToJsonString(Json.Options));
+
+        // アダプタの範囲（custos adapter coverage の最後の結果。しきい値を下回っていれば、ここに出す。作業指示書 タスク10）
+        var coverage = context.Results.List().Where(r => r.Kind == "adapter-coverage").OrderBy(r => r.Id, StringComparer.Ordinal).LastOrDefault();
+        if (coverage != null)
+        {
+            var below = coverage.Labels.GetValueOrDefault("adapter_scope") == "below_threshold";
+            CliContext.Out($"アダプタの範囲：{(below ? "しきい値を下回る（" + coverage.Id + "。custos adapter coverage で中身を見る）" : "しきい値を満たす（" + coverage.Id + "）")}");
+        }
+
         return Task.FromResult(0);
     }
 

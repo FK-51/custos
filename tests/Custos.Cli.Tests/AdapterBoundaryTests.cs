@@ -36,8 +36,29 @@ public sealed class AdapterBoundaryTests
         Assert.NotNull(adapter.Agents);
         Assert.NotNull(adapter.Calibration);
         Assert.NotNull(adapter.Performance);
-        Assert.NotEmpty(adapter.Conformance.Items());
-        Assert.All(adapter.Conformance.BreakageExpectations.Keys, breakage => Assert.Contains(breakage, adapter.Conformance.Breakages));
+        // 適合テストは共通コアが組み立てる（共通コアの項目と、基盤の項目。アダプタは持たない）
+        var suite = new Custos.Verification.Conformance.PlatformConformance(adapter.Platform);
+        Assert.Equal(
+            ["A-1", "A-2", "A-3", "A-4", "A-5", "B-1", "B-2", "B-3", "B-4", "B-5", "C-1", "C-2", "C-3", "C-4", "D-1", "D-2", "D-3", "D-4", "E-1", "E-2", "E-3", "E-4", "E-5", "F-1", "F-2", "F-3", "F-4"],
+            suite.Items().Select(i => i.Info.Id));
+        Assert.All(suite.BreakageExpectations.Keys, breakage => Assert.Contains(breakage, suite.Breakages));
+
+        // わざと壊す確認の、壊し方と不合格になるべき項目の対応は、作り替えの前と同じ
+        var expected = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["config_missing_required"] = ["A-2"],
+            ["state_nonexistent_column"] = ["A-3"],
+            ["reset_skip_db_replace"] = ["B-1"],
+            ["read_without_settle"] = ["B-2"],
+            ["blank_screenshot"] = ["C-2"],
+            ["bypass_proxy"] = ["C-4", "E-1"],
+            ["external_egress"] = ["E-2"],
+            ["sandbox_sees_verify_repo"] = ["E-3"],
+            ["proxy_adds_header"] = ["E-4"],
+            ["automation_user_agent"] = ["E-4"],
+        };
+        Assert.Equal(expected.Keys.Order(StringComparer.Ordinal), suite.BreakageExpectations.Keys.Order(StringComparer.Ordinal));
+        Assert.All(expected, pair => Assert.Equal(pair.Value, suite.BreakageExpectations[pair.Key]));
         Assert.Equal(["client", "attacker", "browser", "ops"], adapter.Environment.Components);
     }
 

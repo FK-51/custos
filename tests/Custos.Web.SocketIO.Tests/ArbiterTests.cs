@@ -2,7 +2,8 @@ using System.Text.Json.Nodes;
 using Custos.Core.Calibration;
 using Custos.Core.Util;
 using Custos.Statistics.Sampling;
-using Custos.Web.SocketIO.Calibration;
+using Custos.Core.Facts;
+using Custos.Verification.Calibration;
 
 namespace Custos.Web.SocketIO.Tests;
 
@@ -23,14 +24,14 @@ public sealed class ArbiterTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
-    private static string Event(long seq, string sid, string dir, string name, string args) =>
-        $$"""{"seq":{{seq}},"ts":"2026-11-29T12:00:00.{{seq:D3}}+00:00","kind":"eio","sid":"{{sid}}","dir":"{{dir}}","sio":"event","event_name":"{{name}}","args":{{args}}}""";
+    private static MessageFact Event(long seq, string sid, string dir, string name, string args) =>
+        TestFacts.Message(seq, $"2026-11-29T12:00:00.{seq:D3}+00:00", sid, dir == "c2s" ? MessageDirection.ToApp : MessageDirection.FromApp, MessageChannel.Event, name, args);
 
     [Fact]
     public void CitedRecordsKeepFullArgumentsAroundTheCitedSeqsWithTheSameConnectionNames()
     {
         var big = new string('x', 2_000);
-        var lines = new List<string>();
+        var lines = new List<Fact>();
         for (var i = 1; i <= 20; i++)
         {
             lines.Add(Event(i, i % 2 == 0 ? "B" : "A", "s2c", "gameStateUpdate", $$"""[{"n":{{i}},"pad":"{{big}}"}]"""));
@@ -45,7 +46,7 @@ public sealed class ArbiterTests : IDisposable
         Assert.DoesNotContain("切り詰め", cited, StringComparison.Ordinal);
         Assert.Contains(big, cited, StringComparison.Ordinal);
         // 範囲にない seq はその旨を書く（検証役が存在しない記録を挙げた）
-        Assert.Contains("99 は、この範囲の Socket.IO のイベントの記録にない", cited, StringComparison.Ordinal);
+        Assert.Contains("99 は、この範囲のイベントの記録にない", cited, StringComparison.Ordinal);
         // 証拠（Build）と同じ接続の名前
         Assert.Contains("10 12:00:00.010 接続2", EvidenceText.Build(lines, 0, null, 1_000_000), StringComparison.Ordinal);
         Assert.Contains("挙げていない", EvidenceText.Cited(lines, 0, null, [], 1, 8_000), StringComparison.Ordinal);
