@@ -1,0 +1,23 @@
+# 役割ごとのエージェントとモデルの既定値（設計書 第18.9節、第21.11節、第24.12節）。
+# 検証用リポジトリの config/agents.yaml に書いた項目だけが、この値を上書きする。
+# roles は役割ごとに丸ごと置き換える（エージェントを変えた役割に、別のエージェントのモデル名が残らないように）。constraints は丸ごと置き換える。
+version: 1
+defaults:
+  agent: claude-code
+roles:
+  developer:        { agent: claude-code, model: claude-opus-5-5 }     # 開発AI（制約の比べる相手）
+  explorer:         { agent: claude-code, model: claude-sonnet-5-5 }   # 探索役
+  attacker:         { agent: claude-code, model: claude-sonnet-5-5 }   # 攻撃役
+  fixer:            { agent: claude-code, model: claude-opus-5-5 }     # 修正役
+  verifier:         { agent: claude-code, model: claude-opus-5-5 }     # 検証役
+  seed_author:      { agent: claude-code, model: claude-opus-5-5 }     # シード作成役
+  reference_author: { agent: claude-code, model: claude-sonnet-5-5 }   # 参照モデル役
+  arbiter:          { agent: claude-code, model: claude-opus-5-5 }     # 仲裁役
+  config_author:    { agent: claude-code, model: claude-sonnet-5-5 }   # 設定作成役（開発AIと別のモデル。第24.8節）
+constraints:
+  - differ: [explorer, verifier]
+  - differ: [explorer, seed_author]
+  - differ: [developer, reference_author]
+  - differ: [developer, config_author]
+on_violation: warn
+max_budget_usd_per_run: 2

@@ -26,8 +26,23 @@ public static class JudgeCommands
         var run = context.Results.Begin("judge", context.Config.Hash, context.Config.FileHashes);
         var since = args.Number("since", 0);
         var scenario = args.Get("scenario") is { } file ? Scenario.Load(ResolveScenario(context, file)) : null;
-        var result = await judging.JudgeAsync(run, since, scenario, cancellationToken).ConfigureAwait(false);
-        return Finish(context, run, "judge", result.Findings, result.Summary, args.Flag("register"));
+        var findings = new List<Finding>();
+        string? summary = null;
+        if (!args.Flag("observation"))
+        {
+            var result = await judging.JudgeAsync(run, since, scenario, cancellationToken).ConfigureAwait(false);
+            findings.AddRange(result.Findings);
+            summary = result.Summary;
+        }
+
+        // 宣言なしで回る検査（設計書 第24.11節）。--observation なら、観測の記録だけに回す（シナリオがまだない導入の最初でも結果が出る）
+        if (context.Adapter.Onboarding is { } onboarding)
+        {
+            var observations = args.Flag("observation") ? Custos.Core.Onboarding.Observation.LoadAll(context.Workspace.DataDir) : [];
+            findings.AddRange(await onboarding.UndeclaredChecksAsync(run, observations, cancellationToken).ConfigureAwait(false));
+        }
+
+        return Finish(context, run, "judge", findings, summary, args.Flag("register"));
     }
 
     /// <summary>custos fuzz：イベントのファジング（第26.7節）。</summary>
@@ -133,6 +148,11 @@ public static class JudgeCommands
             return await judging.FuzzAsync(run, [], (int)args.Number("rounds", 1), (int)args.Number("seed", 1), cancellationToken).ConfigureAwait(false);
         }).ConfigureAwait(false);
         await Section("依存ライブラリと静的解析", () => Task.FromResult(judging.StaticChecks(run))).ConfigureAwait(false);
+        if (context.Adapter.Onboarding is { } onboarding)
+        {
+            // 判定器が動かした通信（このセッションの記録）と、観測の記録に回す
+            await Section("宣言なしで回る検査（資格情報の候補、越境、交差、構造）", () => onboarding.UndeclaredChecksAsync(run, Custos.Core.Onboarding.Observation.LoadAll(context.Workspace.DataDir), cancellationToken)).ConfigureAwait(false);
+        }
         await environment.ResetAsync("initial", cancellationToken).ConfigureAwait(false);
         return Finish(context, run, "stage1", findings, sections.ToString(), !args.Flag("no-register"));
     }
@@ -148,6 +168,14 @@ public static class JudgeCommands
         {
             ["count"] = g.Count,
             ["finding"] = JsonNode.Parse(Json.SerializeCompact(g.Finding)),
+        }).ToArray()));
+        // 宣言待ち（第24.11節）：登録簿に入れず、足りない宣言ごとに残す
+        var pending = Findings.PendingDeclarations(findings);
+        run.WriteJson("pending-declarations.json", new JsonArray(pending.Select(p => (JsonNode?)new JsonObject
+        {
+            ["declaration"] = p.Declaration,
+            ["findings"] = p.Findings,
+            ["examples"] = new JsonArray(p.Examples.Select(e => (JsonNode?)JsonValue.Create(e.Summary)).ToArray()),
         }).ToArray()));
         var registered = new JsonArray();
         if (register)
@@ -172,12 +200,26 @@ public static class JudgeCommands
             markdown.AppendLine();
         }
 
-        var counts = Findings.CountBySeverity(findings.Where(f => f.Category != "coverage"));
+        var counts = Findings.CountBySeverity(findings.Where(f => f.Category != "coverage" && !f.IsPendingDeclaration));
         markdown.AppendLine(CultureInfo.InvariantCulture, $"見つけたもの：致命的 {counts.GetValueOrDefault(Severity.Critical)}、高 {counts.GetValueOrDefault(Severity.High)}、中 {counts.GetValueOrDefault(Severity.Medium)}、低 {counts.GetValueOrDefault(Severity.Low)}（未確認・網羅の不足 {findings.Count(f => f.Category == "coverage")} 件）");
         markdown.AppendLine();
+        if (pending.Count > 0)
+        {
+            markdown.AppendLine(CultureInfo.InvariantCulture, $"宣言待ち（宣言がないことだけが原因の指摘。登録簿には入れない）：{pending.Sum(p => p.Findings)} 件、{pending.Count} 個の宣言");
+            markdown.AppendLine();
+            markdown.AppendLine("| 足りない宣言 | 指摘の数 |");
+            markdown.AppendLine("|---|---|");
+            foreach (var (declaration, number, _) in pending)
+            {
+                markdown.AppendLine(CultureInfo.InvariantCulture, $"| {declaration} | {number} |");
+            }
+
+            markdown.AppendLine();
+        }
+
         markdown.AppendLine("| 重大度 | 段階 | 分類 | 内容 | 回数 | 登録簿 |");
         markdown.AppendLine("|---|---|---|---|---|---|");
-        foreach (var (finding, count) in grouped.OrderBy(g => g.Finding.Severity))
+        foreach (var (finding, count) in grouped.Where(g => !g.Finding.IsPendingDeclaration).OrderBy(g => g.Finding.Severity))
         {
             var bug = registered.OfType<JsonObject>().FirstOrDefault(r => r["fingerprint"]?.GetValue<string>() == finding.Fingerprint)?["bug"]?.GetValue<string>() ?? "-";
             markdown.AppendLine(CultureInfo.InvariantCulture, $"| {finding.Severity} | {finding.Stage} | {finding.Category} | {finding.Summary.Replace("|", "\\|", StringComparison.Ordinal)} | {count} | {bug} |");

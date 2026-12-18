@@ -12,7 +12,7 @@ namespace Custos.Cli.Commands;
 /// </summary>
 public static class SelftestCommands
 {
-    private static void Copy(string source, string destination, string? skip)
+    internal static void Copy(string source, string destination, string? skip)
     {
         Directory.CreateDirectory(destination);
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
@@ -35,6 +35,11 @@ public static class SelftestCommands
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(args);
+        if (args.Flag("onboarding"))
+        {
+            return await OnboardingSelftest.RunAsync(context, args, cancellationToken).ConfigureAwait(false);
+        }
+
         var framework = context.Workspace.FrameworkRepo;
         var source = Path.Combine(framework, "reference-app");
         var known = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(source, "known-bugs.json"), cancellationToken).ConfigureAwait(false))?["bugs"] as JsonArray ?? [];

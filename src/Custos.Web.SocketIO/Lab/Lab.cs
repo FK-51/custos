@@ -142,6 +142,19 @@ public sealed class Lab : IAsyncDisposable
             _log("初期のスナップショット initial を作りました");
         }
 
+        // DB のスキーマを残し、state.yaml がなければスキーマから状態キーを作る（設計書 第24.11節）
+        try
+        {
+            if (await Onboarding.SchemaReader.GenerateStateAsync(this, cancellationToken).ConfigureAwait(false) is { } generated)
+            {
+                _log($"state.yaml がないので、DB のスキーマから状態キーを作りました：{generated}（次のコマンドから使います）");
+            }
+        }
+        catch (CustosException e)
+        {
+            _log("DB のスキーマを読めませんでした（state.yaml の生成と、構造の検査は行いません）：" + e.Message);
+        }
+
         return _state;
     }
 
@@ -598,6 +611,33 @@ public sealed class Lab : IAsyncDisposable
         }
 
         return new SettleResult(false, Math.Round(stopwatch.Elapsed.TotalMilliseconds, 1), "上限の時間を過ぎました：" + detail, lastSeq);
+    }
+
+    /// <summary>
+    /// 人間が遊んで観測する間だけ、記録用のプロキシ（edge）を、ホストの 127.0.0.1 の hostPort に公開する（設計書 第24.10節）。
+    /// 公開用のネットワーク（observenet）を作ってプロキシだけをつなぐ。アプリのコンテナは閉じたネットワークに置いたまま。
+    /// プロキシは作り直されるが、記録の通し番号は続く（RecordSink は既存の行の数から始める）。
+    /// </summary>
+    public async Task ExposeProxyAsync(int hostPort, CancellationToken cancellationToken)
+    {
+        var state = State;
+        var overridePath = Path.Combine(Path.GetDirectoryName(state.ComposeFile) ?? _workspace.ComposeDir, "observe.yaml");
+        var port = _config.Environment.PublicPort.ToString(CultureInfo.InvariantCulture);
+        File.WriteAllText(overridePath, $"services:\n  edge:\n    ports: [\"127.0.0.1:{hostPort.ToString(CultureInfo.InvariantCulture)}:{port}\"]\n    networks:\n      observenet: {{}}\nnetworks:\n  observenet:\n    internal: false\n");
+        await _docker.RunCheckedAsync(["compose", "-f", state.ComposeFile, "-f", overridePath, "-p", Project, "up", "-d", "--no-deps", "edge"], "プロキシの公開", TimeSpan.FromMinutes(5), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>公開をやめる（プロキシを元の定義で作り直し、公開用のネットワークを消す）。</summary>
+    public async Task UnexposeProxyAsync(CancellationToken cancellationToken)
+    {
+        var state = State;
+        await _docker.RunCheckedAsync(["compose", "-f", state.ComposeFile, "-p", Project, "up", "-d", "--no-deps", "--force-recreate", "edge"], "プロキシの公開をやめる", TimeSpan.FromMinutes(5), cancellationToken).ConfigureAwait(false);
+        await _docker.RunAsync(["network", "rm", Project + "_observenet"], TimeSpan.FromMinutes(1), cancellationToken: cancellationToken).ConfigureAwait(false);
+        var overridePath = Path.Combine(Path.GetDirectoryName(state.ComposeFile) ?? _workspace.ComposeDir, "observe.yaml");
+        if (File.Exists(overridePath))
+        {
+            File.Delete(overridePath);
+        }
     }
 
     /// <summary>DB に SQL を発行して読む（読み取り専用）。</summary>

@@ -29,7 +29,14 @@ public sealed record MaturityReport(
     bool PerformanceSupported,
     bool MeetsRequired,
     string Required,
-    JsonObject Metrics);
+    JsonObject Metrics)
+{
+    /// <summary>「導入中」の判定（設計書 第17.5節、第24.11節）。導入中なら、レベルによらずリリース判定を出さない。</summary>
+    public Onboarding.OnboardingStatus? Onboarding { get; init; }
+
+    /// <summary>表示用の一行。</summary>
+    public string Headline => $"レベル {Level}（{Reason}）{(Onboarding is { Onboarding: true } o ? "。導入中：" + string.Join("、", o.Reasons) : string.Empty)}";
+}
 
 /// <summary>成熟度を計算する。</summary>
 public static class MaturityCalculator

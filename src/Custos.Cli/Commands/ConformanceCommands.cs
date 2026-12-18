@@ -44,8 +44,8 @@ public static class ConformanceCommands
         }
         else
         {
-            var maturity = Custos.Core.Maturity.MaturityCalculator.Compute(context.Config, report, null);
-            CliContext.Out($"成熟度：レベル {maturity.Level}（{maturity.Reason}）");
+            var maturity = Custos.Core.Maturity.MaturityCalculator.Compute(context.Config, report, null) with { Onboarding = Custos.Core.Onboarding.OnboardingStatus.Evaluate(context.Config, context.Workspace.VerifyRepo, context.Workspace.ResultsDir) };
+            CliContext.Out("成熟度：" + maturity.Headline);
         }
         return report.RequiredAllPassed ? 0 : 1;
     }
@@ -57,6 +57,19 @@ public static class ConformanceCommands
         "1" => ["A-1", "A-2", "A-3", "A-4", "B-1", "B-2", "C-1", "C-2", "C-3", "C-4", "D-1", "D-2", "E-1", "E-2", "E-3", "E-4", "E-5"],
         _ => [],
     };
+
+    /// <summary>選んだ項目だけを回し、どれかが合格しなければ例外にする（観測の前と後の E-2 など）。</summary>
+    internal static async Task CheckItemsAsync(CliContext context, IReadOnlyList<string> items, string label, CancellationToken cancellationToken)
+    {
+        var report = await RunItemsAsync(context, new HashSet<string>(StringComparer.Ordinal), items.ToHashSet(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
+        var failed = items.Where(id => report.Result(id)?.Verdict != Verdict.Pass).ToList();
+        if (failed.Count > 0)
+        {
+            throw new CustosException($"{label}の確認（{string.Join(", ", items)}）に合格しませんでした：{string.Join(", ", failed.Select(id => $"{id} {report.Result(id)?.Summary}"))}");
+        }
+
+        CliContext.Log($"{label}の確認（{string.Join(", ", items)}）：合格");
+    }
 
     private static async Task<ConformanceReport> RunItemsAsync(CliContext context, IReadOnlySet<string> breakage, IReadOnlySet<string> selected, CancellationToken cancellationToken)
     {

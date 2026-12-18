@@ -5,6 +5,10 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
   </ItemGroup>
   <ItemGroup>
+    <!-- アプリに依らない設定の既定値（設計書 第24.12節）。ConfigDefaults が読む -->
+    <EmbeddedResource Include="Config/Defaults/*.yaml" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Custos.Core.Tests" />
   </ItemGroup>
 </Project>

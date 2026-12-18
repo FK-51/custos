@@ -1,0 +1,6 @@
+# 性能の基準の既定値（設計書 第18.7節、第24.12節）。
+# SLO はリソースプロファイル（environment.yaml）とシナリオの名前に結びつき、アプリに依存するので、既定値には持たない。
+# 検証用リポジトリの config/performance.yaml に slo と calibration を書く（リストは丸ごと置き換える）。
+version: 1
+slo: []
+calibration: []

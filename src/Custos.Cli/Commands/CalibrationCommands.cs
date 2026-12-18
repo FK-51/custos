@@ -478,6 +478,10 @@ public static class CalibrationCommands
         }
 
         CliContext.Out($"成熟度：レベル {maturity.Level}（{maturity.Reason}）。必要なレベル {maturity.Required}：{(maturity.MeetsRequired ? "満たす" : "満たさない")}");
+        if (maturity.Onboarding is { Onboarding: true } onboarding)
+        {
+            CliContext.Out("導入中（リリース判定は出しません。設計書 第17.5節）：" + string.Join("、", onboarding.Reasons));
+        }
         CliContext.Out(maturity.Metrics.ToJsonString(Json.Options));
         return Task.FromResult(0);
     }
@@ -491,6 +495,18 @@ public static class CalibrationCommands
         if (report == null || maturity == null)
         {
             throw new CustosException("適合テストの結果がありません");
+        }
+
+        // 導入中は、レベルによらずリリース判定を出さない（設計書 第17.5節、第24.11節）
+        if (maturity.Onboarding is { Onboarding: true } onboarding)
+        {
+            var pendingRun = context.Results.Begin("release", context.Config.Hash, context.Config.FileHashes);
+            var message = "導入中のため、リリース判定を出しません：" + string.Join("、", onboarding.Reasons);
+            pendingRun.WriteJson("release.json", new JsonObject { ["verdict"] = "onboarding", ["reasons"] = new JsonArray(onboarding.Reasons.Select(r => (JsonNode?)JsonValue.Create(r)).ToArray()) });
+            pendingRun.WriteText("release.md", message + "\n");
+            pendingRun.Seal("failed");
+            CliContext.Out(message);
+            return 1;
         }
 
         var registry = BugRegistry.OpenAdmin(RegistryPaths.From(context.Workspace).RegistryDb);
@@ -644,7 +660,7 @@ public static class CalibrationCommands
             evidence = new CalibrationEvidence(canaryRate, 0.9, calibration?.At, calibration?.Basis ?? "none", verifier?.Used, null, LedgerStore.Coverage(LedgerStore.Load(context.Workspace)), null, total == 0 ? null : (double)hit / total);
         }
 
-        return (report, MaturityCalculator.Compute(context.Config, report, evidence));
+        return (report, MaturityCalculator.Compute(context.Config, report, evidence) with { Onboarding = Custos.Core.Onboarding.OnboardingStatus.Evaluate(context.Config, context.Workspace.VerifyRepo, context.Workspace.ResultsDir) });
     }
 
     /// <summary>検証役の役の名前（sampling.yaml の verifier.role。なければ verifier）。agents.yaml の割り当てを引くのに使う。</summary>
